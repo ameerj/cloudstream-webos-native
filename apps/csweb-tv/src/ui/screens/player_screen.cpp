@@ -1117,6 +1117,8 @@ void PlayerScreen::update(Ui &ui, float dt) {
     progress_->set_active(visible);
     bar_->set_opacity(visible ? 1.0f : 0.0f);
     subs_view_->set_bottom_margin(visible ? 0.34f : 0.07f);
+    // With the panel open, subtitles stay in the part of the picture left of it (they ran under it).
+    subs_view_->set_text_area(panel_->shown() ? wnk::Rect{0, 0, 1920 - PlayerPanel::kWidth, 1080} : wnk::Rect{});
 
     if (starter_hud_ && starter_hud_->visible()) {
         if (panel_->shown()) {
