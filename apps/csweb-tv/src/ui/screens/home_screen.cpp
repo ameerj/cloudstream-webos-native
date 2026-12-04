@@ -266,7 +266,14 @@ void HomeScreen::refresh(Ui &ui) {
         set_state_text("Loading plugins…", StateAction::None);  // the stored provider may still load
         return;
     }
-    if (want == provider_ && (!rows_.empty() || !requests_.empty() || !pending_.empty())) return;
+    if (want == provider_ && (!rows_.empty() || !requests_.empty() || !pending_.empty())) {
+        // The rows stay (the runtime restarted, the plugins loaded again): take back what was shown
+        // meanwhile ("Loading plugins…", a runtime failure).
+        if (provider_button_->text() != provider_) provider_button_->set_text(provider_);
+        if (!rows_.empty()) set_state_text("", StateAction::None);
+        else set_state_text("Loading " + provider_ + "…", StateAction::None);
+        return;
+    }
     load(ui, want);
 }
 
