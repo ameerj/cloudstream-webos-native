@@ -20,6 +20,9 @@ int main(int argc, char **argv) {
     config.fallback_app_id = CSWEB_FALLBACK_APP_ID;
     config.title = CSWEB_WINDOW_TITLE;
     config.worker_threads = 4;
+    // Images on threads of their own: a wsrv.nl resize that is not cached yet takes 1-2 s, and with
+    // posters on the same 4 workers the player's TMDB runtime lookup waited 8-12 s behind them.
+    config.image_threads = 4;
     // Characters in provider names and row titles that the TV's fonts lack (CMakeLists.txt): symbols
     // (Noto Emoji) and the Mathematical Sans-Serif Bold letters some providers write names in (Noto Sans Math).
     config.fallback_fonts = {"emoji-font/NotoEmoji.ttf", "math-font/NotoSansMath-Regular.ttf"};
