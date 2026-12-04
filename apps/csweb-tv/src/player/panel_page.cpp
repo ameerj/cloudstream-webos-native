@@ -57,6 +57,27 @@ std::string upper(std::string s) {
     return s;
 }
 
+// A name without what does not show: spaces at its ends, zero-width characters (U+200B-U+200F,
+// U+2060, U+FEFF) anywhere.
+std::string visible_name(const std::string &s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); i++) {
+        const auto b = [&](size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) : 0; };
+        if (b(0) == 0xE2 && ((b(1) == 0x80 && b(2) >= 0x8B && b(2) <= 0x8F) || (b(1) == 0x81 && b(2) == 0xA0))) {
+            i += 2;
+            continue;
+        }
+        if (b(0) == 0xEF && b(1) == 0xBB && b(2) == 0xBF) {
+            i += 2;
+            continue;
+        }
+        out += s[i];
+    }
+    const size_t first = out.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    return out.substr(first, out.find_last_not_of(" \t\r\n") - first + 1);
+}
+
 std::string channels_label(int channels) {
     switch (channels) {
         case 0: return {};
@@ -309,13 +330,14 @@ PanelPage subtitles_page(const SubtitlesInput &in) {
     page.focus = off.key;
 
     if (!in.files.empty()) page.rows.push_back(header("subs.files", "From the provider"));
-    // Several files of one language (CineStream gives four English ones) are told apart by number.
+    // Several files of one language (CineStream gives four English ones) are told apart by number;
+    // names that differ only in invisible characters (spaces, zero-width) are the same language.
     std::map<std::string, int> of_lang, nth;
-    for (const auto &f : in.files) of_lang[f.lang]++;
+    for (const auto &f : in.files) of_lang[visible_name(f.lang)]++;
     for (size_t i = 0; i < in.files.size(); i++) {
         PanelRow r;
         r.key = "subs.file." + std::to_string(i);
-        const std::string &lang = in.files[i].lang;
+        const std::string lang = visible_name(in.files[i].lang);
         r.title = lang.empty() ? "Subtitle " + std::to_string(i + 1)
                   : of_lang[lang] > 1 ? lang + " " + std::to_string(++nth[lang])
                                       : lang;
