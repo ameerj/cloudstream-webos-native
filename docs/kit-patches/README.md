@@ -1,7 +1,7 @@
 # Kit patches
 
 The project builds on Native App Kit `c8eec8b5bd61b61cb7c8369743bf9b2097694afc` (upstream `main`,
-2026-11-23) with this project's patches 0008-0014 applied on top. `external/webos-native-app-kit` is a
+2026-11-23) with this project's patches 0008-0015 applied on top. `external/webos-native-app-kit` is a
 checkout of that commit plus the `*.patch` files here, in name order, made or checked by
 `tools/fetch-kit.sh` (which holds the pinned commit; CI uses it too):
 
@@ -22,6 +22,7 @@ it has no local changes; patches that do not apply leave it at the pinned commit
 | [0012 re-select hint](0012-reselect-hint.md) | `MediaSource::hint_position`: a re-select opens an adaptive source once | not yet offered |
 | [0013 start speed](0013-start-speed.md) | `PlaybackOptions::speed` | not yet offered |
 | [0014 image threads](0014-image-threads.md) | `AppConfig::image_threads`: images on worker threads of their own | not yet offered |
+| [0015 text caches](0015-text-caches.md) | Glyph lookups and kerning remembered by `Gles2Renderer`, in tables that do not divide | not yet offered |
 
 From kit `5f91c56` to `c8eec8b` the project built on upstream commits without local
 changes; the notes below are the record of the patches before that, and of later changes made
