@@ -244,3 +244,13 @@ TEST("subtitles: off, the provider's files, the video's tracks, then sync; the o
     p = subtitles_page(in);
     CHECK(find(p, "subs.file.0")->mark == PanelRow::Mark::Check && find(p, "subs.track.3")->mark == PanelRow::Mark::None);
 }
+TEST("speed: the choices with the one in force checked, and a refused one says why") {
+    const PanelPage p = speed_page(1.25, 2.0, "a live stream plays at 1x");
+    REQUIRE(find(p, "speed.1.25x") != nullptr);
+    CHECK(find(p, "speed.1.25x")->mark == PanelRow::Mark::Check && p.focus == "speed.1.25x");
+    CHECK(find(p, "speed.1x")->mark == PanelRow::Mark::None && find(p, "speed.1x")->chips.at(0).text == "Normal");
+    CHECK(find(p, "speed.2x")->tone == PanelRow::Tone::Bad);
+    CHECK_EQ(find(p, "speed.2x")->detail, std::string("Not available for this link: a live stream plays at 1x"));
+    CHECK_EQ(key_speed("speed.0.5x"), 0.5);
+    CHECK_EQ(key_speed("speed.3x"), 0.0);
+}

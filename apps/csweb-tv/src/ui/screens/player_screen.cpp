@@ -137,7 +137,8 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
                             [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Tracks); }, 64)
         .name = "player.tracks";
     // FullScreenPlayer's speed button: its label is the speed when that is not 1x.
-    speed_btn_ = &buttons.add<PillButton>("Speed", "speed", PillButton::Style::Glass, [this](Ui &ui) { open_speed(ui); }, 64);
+    speed_btn_ = &buttons.add<PillButton>("Speed", "speed", PillButton::Style::Glass,
+                                         [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Speed); }, 64);
     speed_btn_->name = "player.speed";
     next_ = &buttons.add<PillButton>("Next episode", "skip", PillButton::Style::Glass, [this](Ui &ui) { play_next(ui); }, 64);
     next_->name = "player.next";
@@ -877,6 +878,7 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     const auto tab = e.action == Action::Red      ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
                      : e.action == Action::Green  ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Tracks)
                      : e.action == Action::Yellow ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Subtitles)
+                     : e.action == Action::Blue   ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Speed)
                                                   : std::nullopt;
     if (tab && started_) {
         if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == *tab) close_panel(ui, false);
@@ -1075,6 +1077,11 @@ void PlayerScreen::close_panel(Ui &ui, bool show_bar) {
 }
 
 player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
+    if (tab == PlayerPanel::Tab::Speed) {
+        const PlaybackSnapshot snap = controller_ ? controller_->snapshot() : PlaybackSnapshot{};
+        const double now = speed_asked_ != 0 ? speed_asked_ : controller_ ? snap.speed : settings::playback_speed(*s_.settings);
+        return player::speed_page(now, snap.speed_refused, snap.speed_refused_why);
+    }
     if (tab == PlayerPanel::Tab::Subtitles) {
         player::SubtitlesInput in;
         in.files = subtitles_;
@@ -1129,6 +1136,8 @@ void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
         if (controller_) controller_->set_subtitle_track(t);
     } else if (key == "subs.sync") {
         open_subtitle_delay(ui);
+    } else if (const double v = player::key_speed(key); v > 0) {
+        apply_speed(v);
     }
 }
 
@@ -1256,33 +1265,6 @@ void PlayerScreen::choose_quality(Ui &ui, int index) {
     WNK_LOGI(kCat, "player: quality %s", label.c_str());
     // A rendition switch lands at the next segment boundary of what is being read, a few seconds on.
     ui.toast(index < 0 ? "Quality: Auto" : "Quality: " + label + " from the next segment", 3000);
-}
-
-void PlayerScreen::open_speed(Ui &ui) {
-    if (!controller_) return;
-    // FullScreenPlayer.showSpeedDialog leaves the video playing, undimmed: each choice applies at once and
-    // the dialog stays, at the side, for the next one.
-    auto d = std::make_unique<GlassDialog>("Speed");
-    d->set_scrim(false);
-    d->set_panel_width(440);
-    d->anchor_top_right({1920.0f - theme::kSafeX, 60.0f});
-    const double now = speed_asked_ != 0 ? speed_asked_ : controller_->snapshot().speed;
-    auto rows = std::make_shared<std::vector<std::pair<double, PillButton *>>>();
-    View *current = nullptr;
-    for (const double v : settings::speed_choices()) {
-        const bool on = std::abs(v - now) < 1e-6;
-        auto &b = d->body().add<PillButton>(settings::speed_label(v), on ? "check" : "", PillButton::Style::Glass,
-                                            [this, v, rows](Ui &) {
-                                                apply_speed(v);
-                                                for (auto &[speed, row] : *rows) row->set_icon(speed == v ? "check" : "");
-                                            }, 60);
-        b.name = "speed." + settings::speed_label(v);
-        rows->emplace_back(v, &b);
-        if (on) current = &b;
-    }
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-    if (current) ui.focus(current);
 }
 
 void PlayerScreen::apply_speed(double speed) {
