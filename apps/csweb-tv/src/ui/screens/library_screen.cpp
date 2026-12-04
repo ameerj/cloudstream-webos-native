@@ -84,7 +84,9 @@ void LibraryScreen::rebuild() {
     empty_->set_visible(shown_.empty());
     grid_->set_items(shown_.size(), [this](Ui &, size_t i) {
         const auto &sh = shown_[i].show;
-        return std::make_unique<PosterCard>(sh.name, sh.poster_url, sh.year, sh.provider);
+        auto card = std::make_unique<PosterCard>(sh.name, sh.poster_url, sh.year, sh.provider);
+        card->look_up_year(s_.card_years, sh.provider, sh.url);
+        return card;
     });
 }
 

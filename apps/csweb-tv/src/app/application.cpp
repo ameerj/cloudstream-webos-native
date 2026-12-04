@@ -148,6 +148,9 @@ void Application::on_start(wnk::app::Context &ctx) {
     plugin_data_->restore();
     services_.plugin_data = plugin_data_.get();
 
+    card_years_ = std::make_unique<search::CardYears>(http_.get());
+    services_.card_years = card_years_.get();
+
     runtime_->on_ready = [this] {
         // Before any load: a plugin's load() may already fetch through the chosen resolver.
         if (settings_) runtime::send_dns(*runtime_, settings::dns_value(*settings_));

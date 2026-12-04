@@ -7,6 +7,8 @@
 // year is unknown.
 #pragma once
 
+#include "search/card_years.hpp"
+
 #include "wnk/ui/widgets.hpp"
 
 #include <string>
@@ -18,6 +20,11 @@ class PosterCard : public wnk::ui::Card {
     PosterCard(std::string title, std::string image_url, int year, std::string subtitle = {});
     void set_year(int year);  // 0 or less: no badge
     int year() const { return year_; }
+    // Without a year of its own the card asks `years` for it (the catalog its url names) and shows it
+    // once known. `years` may be null (no lookups).
+    void look_up_year(search::CardYears *years, const std::string &provider, const std::string &url);
+    // In a visible screen and inside the screen and its scrolling parents' viewports.
+    bool on_screen() const;
     std::string accessible_text() const override;
 
  protected:
@@ -25,6 +32,7 @@ class PosterCard : public wnk::ui::Card {
 
  private:
     int year_ = 0;
+    search::CardYears::Watch watch_;
 };
 
 }  // namespace csweb::ui

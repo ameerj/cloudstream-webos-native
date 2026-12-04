@@ -69,7 +69,10 @@ the comment at the top of each screen names the classes. Known differences:
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream
-  does (`PosterCard`); upstream CloudStream shows no year on cards.
+  does (`PosterCard`); upstream CloudStream shows no year on cards. Cards whose plugin gave no year get
+  it from the catalog their id belongs to, as the fork's CardYearLookup does (`search::CardYears`):
+  TMDB ids from TMDB, IMDb ids from TMDB's find, Kitsu ids from the Kitsu API, Simkl urls from Simkl
+  (CineStream's cards carry these ids); at most 3 lookups at once, cards on screen first.
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.

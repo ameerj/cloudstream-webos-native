@@ -349,9 +349,11 @@ void SearchScreen::search(Ui &, const std::string &raw) {
                     g->rail = &results_->add<CollectionView>(Axis::Horizontal, 1, kCell, 24);
                     g->rail->set_width(Dim::fill()).set_height(Dim::fixed(kCell.h + 40));
                     Group *raw = g.get();
-                    g->rail->set_items(raw->items.size(), [raw](Ui &, size_t i) {
+                    g->rail->set_items(raw->items.size(), [this, raw](Ui &, size_t i) {
                         const auto &it = raw->items[i];
-                        return std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+                        auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+                        card->look_up_year(s_.card_years, raw->provider, it.url);
+                        return card;
                     });
                     g->rail->on_activate = [this, raw](Ui &ui, size_t i) {
                         if (i < raw->items.size()) s_.router->open_details(ui, raw->provider, raw->items[i]);
