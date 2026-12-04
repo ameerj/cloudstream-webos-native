@@ -36,6 +36,8 @@ namespace {
 
 // The control bar hides this long after the last key press or the start of playback.
 constexpr double kControlsHideMs = 4000;
+// The panel shown as playback starts from the loading screen closes this long after the first frame.
+constexpr double kCloseAfterStartMs = 1500;
 constexpr const char *kCat = "csweb";
 
 std::string clock_text(int64_t us) {
@@ -304,7 +306,9 @@ void PlayerScreen::update_skip() {
     skip_->set_text("Skip loading (" + std::to_string(usable) + ")");
     skip_->set_visible(true);
     if (was_hidden) {
-        if (Ui *u = this->ui()) u->focus(skip_);
+        // Not away from a source the viewer is looking at in the panel beside.
+        Ui *u = this->ui();
+        if (u && !(u->focused() != nullptr && panel_->is_ancestor_of(u->focused()))) u->focus(skip_);
     }
 }
 
@@ -493,6 +497,7 @@ void PlayerScreen::stop_playback() {
 }
 
 void PlayerScreen::play_link(Ui &ui, size_t index) {
+    const bool first = current_ == SIZE_MAX;
     stop_playback();
     sources_dirty_ = true;
     if (index != proxy_retry_index_) {
@@ -503,6 +508,13 @@ void PlayerScreen::play_link(Ui &ui, size_t index) {
     playback_start_ms_ = 0;
     first_frame_ms_ = 0;
     populate_quality_badges(links_[index], nullptr);
+    // The first link, from the loading screen: the panel shows it starting over the video and closes
+    // once it plays (the fork's showStartingPanel).
+    if (first) {
+        panel_return_ = pause_;
+        panel_->show(ui, PlayerPanel::Tab::Sources, panel_page(PlayerPanel::Tab::Sources), true);
+        close_after_start_ = true;
+    }
     if (player::is_torrent(links_[index])) {
         begin_torrent(ui, index);
         return;
@@ -885,6 +897,11 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
         else open_panel(ui, *tab);
         return true;
     }
+    // The loading screen: Right goes into the sources beside it, at the top of the list.
+    if (e.action == Action::Right && panel_->shown() && !panel_->tabs_shown() &&
+        !(ui.focused() != nullptr && panel_->is_ancestor_of(ui.focused())) && panel_->enter(ui)) {
+        return true;
+    }
     if (!controller_) return false;
     const bool panel = panel_->shown() && panel_->tabs_shown();
     const bool hidden = bar_->opacity() < 0.5f;
@@ -968,8 +985,29 @@ void PlayerScreen::update(Ui &ui, float dt) {
         if (ui.now_ms() >= start_wait_until_ms_ || choice.worth_waiting_for().empty()) pick_start(ui, choice);
     }
     check_sources(ui);
+    // While links load, the loading screen lists them beside it as they arrive (the fork's loading
+    // panel); OK on one plays it. Focus stays where it is unless there is nothing else to stand on.
+    if (!started_ && !links_.empty() && !panel_->shown()) {
+        const View *f = ui.focused();
+        panel_->show(ui, PlayerPanel::Tab::Sources, panel_page(PlayerPanel::Tab::Sources), f == nullptr || !is_ancestor_of(f), false);
+    }
     // The panel follows what changed: links arriving, lengths read, the link starting.
     if (panel_->shown()) panel_->set_page(ui, panel_page(panel_->tab()));
+    const bool beside = panel_->shown() && loading_view_->visible();
+    if (beside != loading_beside_panel_) {
+        loading_beside_panel_ = beside;
+        loading_view_->set_padding({theme::kSafeX, 360, beside ? PlayerPanel::kWidth + 40 : theme::kSafeX, 80});
+    }
+    // Started from the loading screen: the panel closes a moment after the first frame, unless a key
+    // was pressed in it meanwhile.
+    if (close_after_start_) {
+        if (!panel_->shown() || !panel_->tabs_shown() || panel_->touched()) {
+            close_after_start_ = false;
+        } else if (first_frame_ms_ > 0 && ui.now_ms() - first_frame_ms_ >= kCloseAfterStartMs) {
+            close_after_start_ = false;
+            close_panel(ui, false);
+        }
+    }
     if (!controller_) return;
     const PlaybackSnapshot s = controller_->snapshot();
     position_us_ = s.position_us;

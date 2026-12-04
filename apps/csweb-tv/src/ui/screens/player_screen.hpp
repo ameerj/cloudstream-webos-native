@@ -13,7 +13,8 @@
 //   - Sources, Quality & audio, Subtitles (the plugin's subtitle files and the stream's own tracks)
 //     and Speed are chosen in a panel over the video, which plays on (ui/widgets/player_panel, the
 //     fork's SourcePanel; the colour keys open its tabs), and update there as links arrive and
-//     lengths are read;
+//     lengths are read; while links load, the loading screen lists the sources beside it, and the
+//     first link to play is shown starting there over the video until a moment after it plays;
 //   - it starts where the viewer stopped (getPos), saves the position as it plays
 //     (setViewPosAndResume), and plays the next episode when one ends (autoplay_next_key);
 //   - subtitles in the chosen language turn on by themselves (autoSelectSubtitles), can be delayed
@@ -201,6 +202,8 @@ class PlayerScreen : public wnk::ui::Screen {
     // The side panel, and the bar button focus goes back to when it closes.
     PlayerPanel *panel_ = nullptr;
     wnk::ui::View *panel_return_ = nullptr;
+    bool close_after_start_ = false;     // it showed the first link starting: closes once that plays
+    bool loading_beside_panel_ = false;  // the loading screen makes room for it
 
     // Starter HUD (shown at video start and with controls)
     wnk::ui::Row *starter_hud_ = nullptr;

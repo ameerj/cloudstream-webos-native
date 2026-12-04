@@ -319,6 +319,12 @@ void PlayerPanel::hide() {
     page_ = {};
 }
 
+bool PlayerPanel::enter(Ui &ui) {
+    View *v = visible() ? focus_row(page_.focus) : nullptr;
+    if (v != nullptr) ui.focus(v);
+    return v != nullptr;
+}
+
 void PlayerPanel::rebuild(Ui &, const PanelPage &page) {
     list_->clear_children();
     rows_.clear();

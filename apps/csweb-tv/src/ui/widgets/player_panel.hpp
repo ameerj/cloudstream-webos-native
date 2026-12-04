@@ -44,6 +44,8 @@ class PlayerPanel : public wnk::ui::View {
     // The page of the tab shown changed (links arrived, a length was read, a choice applied).
     void set_page(wnk::ui::Ui &ui, const player::PanelPage &page);
     void hide();
+    // Focus into the list: its current choice, else its first row. False when it has no row.
+    bool enter(wnk::ui::Ui &ui);
     bool shown() const { return visible(); }
     bool tabs_shown() const { return tabs_; }
     Tab tab() const { return tab_; }
