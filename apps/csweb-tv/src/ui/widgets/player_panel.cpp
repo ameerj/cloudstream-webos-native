@@ -27,7 +27,9 @@ struct TabInfo {
     PlayerPanel::Tab tab;
     const char *label;
 };
-constexpr TabInfo kTabs[] = {{PlayerPanel::Tab::Sources, "Sources"}, {PlayerPanel::Tab::Tracks, "Quality & audio"}};
+constexpr TabInfo kTabs[] = {{PlayerPanel::Tab::Sources, "Sources"},
+                             {PlayerPanel::Tab::Tracks, "Quality & audio"},
+                             {PlayerPanel::Tab::Subtitles, "Subtitles"}};
 
 const char *const kHints = "Left/Right  tabs     OK  choose     Back  close";
 const char *const kLoadingHints = "OK  play this source now";
@@ -89,7 +91,10 @@ class PlayerPanel::RowView : public View {
         row_ = std::move(row);
         set_focusable(row_.kind != PanelRow::Kind::Header);
         accessible_label = row_.title + (row_.detail.empty() ? "" : ", " + row_.detail);
-        const std::string icon = row_.mark == PanelRow::Mark::Check ? "check" : row_.mark == PanelRow::Mark::Playing ? "play" : "";
+        const std::string icon = row_.mark == PanelRow::Mark::Check     ? "check"
+                                 : row_.mark == PanelRow::Mark::Playing ? "play"
+                                 : row_.kind == PanelRow::Kind::Action  ? "chevron-right"  // opens something more
+                                                                        : "";
         if (icon != icon_) {
             icon_ = icon;
             if (light_) remove_child(light_);

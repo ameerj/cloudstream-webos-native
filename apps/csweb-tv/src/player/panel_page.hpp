@@ -11,6 +11,7 @@
 // listed apart under "Different video", with the length expected in its header, still playable.
 //
 // Quality & audio: Auto or one of an adaptive link's video renditions, and the audio track.
+// Subtitles: off, the plugin's files or the stream's tracks, and their sync.
 #pragma once
 
 #include "player/link_choice.hpp"
@@ -97,7 +98,19 @@ struct TracksInput {
 // HLS/DASH link, largest first ("quality.<index>"), or the one picture a file has; "Audio": each audio
 // track ("audio.<stream index>"). The ones in force are checked.
 PanelPage tracks_page(const TracksInput &in);
-// A subtitle track's name: its title, else its language, else "Track N"; with the codec.
-std::string track_name(const wnk::media::TrackInfo &t);
+
+// ---- Subtitles --------------------------------------------------------------------------------------
+
+struct SubtitlesInput {
+    std::vector<runtime::Subtitle> files;       // the plugin's subtitle files
+    int file_shown = -1, file_loading = -1;     // indices into `files`
+    std::vector<wnk::media::TrackInfo> tracks;  // the media's tracks (the subtitle ones are listed)
+    int track_shown = -1;                       // the stream's subtitle track shown
+    int64_t delay_us = 0;                       // positive: later
+};
+// What the Subtitles dialog offered, as the fork's Subtitles tab (d2880327) lists it: Off ("subs.off"),
+// the plugin's files ("subs.file.<i>"), the stream's own tracks ("subs.track.<stream index>"), then
+// Sync ("subs.sync") with the delay in force.
+PanelPage subtitles_page(const SubtitlesInput &in);
 
 }  // namespace csweb::player

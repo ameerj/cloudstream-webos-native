@@ -10,10 +10,10 @@
 //     LinkDurationProber) and shown in Sources; once one is as long as expected (the plugin's or
 //     TMDB's runtime, or what most sources agree on), links of another length are not played by
 //     themselves and are listed under "Different video" (player/link_choice);
-//   - Sources, and Quality & audio, are chosen in a panel over the video, which plays on
-//     (ui/widgets/player_panel, the fork's SourcePanel; the red and green keys open it), and update
-//     there as links arrive and lengths are read; Subtitles (the plugin's subtitle files and the
-//     stream's own tracks) are chosen from the controls;
+//   - Sources, Quality & audio, and Subtitles (the plugin's subtitle files and the stream's own
+//     tracks) are chosen in a panel over the video, which plays on (ui/widgets/player_panel, the
+//     fork's SourcePanel; the red, green and yellow keys open it), and update there as links arrive
+//     and lengths are read;
 //   - it starts where the viewer stopped (getPos), saves the position as it plays
 //     (setViewPosAndResume), and plays the next episode when one ends (autoplay_next_key);
 //   - subtitles in the chosen language turn on by themselves (autoSelectSubtitles), can be delayed
@@ -112,7 +112,6 @@ class PlayerScreen : public wnk::ui::Screen {
     void panel_choice(wnk::ui::Ui &ui, const std::string &key);
     // The viewer picked link `index`: it plays from where the playing one was.
     void choose_source(wnk::ui::Ui &ui, size_t index);
-    void open_subtitles(wnk::ui::Ui &ui);
     void open_speed(wnk::ui::Ui &ui);
     void apply_speed(double speed);  // also kept for the next videos
     void choose_quality(wnk::ui::Ui &ui, int index);  // a video rendition; -1: automatic
@@ -159,6 +158,7 @@ class PlayerScreen : public wnk::ui::Screen {
     std::unique_ptr<wnk::media::PlaybackController> controller_;
     std::vector<wnk::media::TrackInfo> tracks_;
     int external_sub_ = -1;  // index into subtitles_ when a plugin subtitle file is shown
+    int sub_loading_ = -1;   // index into subtitles_ of the file being downloaded
     std::vector<std::shared_ptr<const wnk::media::SubtitleCue>> external_cues_;
     int64_t sub_delay_us_ = 0;     // positive: subtitles later
     bool subs_auto_done_ = false;  // auto-select ran (once per player)

@@ -129,7 +129,8 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     auto &src = buttons.add<PillButton>("Sources", "play", PillButton::Style::Glass,
                                         [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Sources); }, 64);
     src.name = "player.sources";
-    buttons.add<PillButton>("Subtitles", "subtitles", PillButton::Style::Glass, [this](Ui &ui) { open_subtitles(ui); }, 64)
+    buttons.add<PillButton>("Subtitles", "subtitles", PillButton::Style::Glass,
+                            [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Subtitles); }, 64)
         .name = "player.subtitles";
     // The fork's Tracks: the video quality and the audio track, in one tab of the panel.
     buttons.add<PillButton>("Quality & audio", "audio", PillButton::Style::Glass,
@@ -873,9 +874,10 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     if (e.phase == Phase::Release) return false;
     // The remote's colour keys open the panel's tabs, in their order (red: Sources, the fork's S key),
     // and close it again.
-    const auto tab = e.action == Action::Red     ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
-                     : e.action == Action::Green ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Tracks)
-                                                 : std::nullopt;
+    const auto tab = e.action == Action::Red      ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
+                     : e.action == Action::Green  ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Tracks)
+                     : e.action == Action::Yellow ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Subtitles)
+                                                  : std::nullopt;
     if (tab && started_) {
         if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == *tab) close_panel(ui, false);
         else open_panel(ui, *tab);
@@ -1073,6 +1075,16 @@ void PlayerScreen::close_panel(Ui &ui, bool show_bar) {
 }
 
 player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
+    if (tab == PlayerPanel::Tab::Subtitles) {
+        player::SubtitlesInput in;
+        in.files = subtitles_;
+        in.file_shown = external_sub_;
+        in.file_loading = sub_loading_;
+        in.tracks = tracks_;
+        in.track_shown = controller_ ? controller_->subtitle_track() : -1;
+        in.delay_us = sub_delay_us_;
+        return player::subtitles_page(in);
+    }
     if (tab == PlayerPanel::Tab::Tracks) {
         player::TracksInput in;
         if (controller_) {
@@ -1107,6 +1119,16 @@ void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
     } else if (const int a = player::key_number(key, "audio."); a >= 0 && controller_) {
         WNK_LOGI(kCat, "player: audio track %d", a);
         controller_->set_audio_track(a);
+    } else if (key == "subs.off") {
+        external_sub_ = -1;
+        if (controller_) controller_->set_subtitle_track(-1);
+    } else if (const int f = player::key_number(key, "subs.file."); f >= 0) {
+        select_external_subtitle(ui, static_cast<size_t>(f));
+    } else if (const int t = player::key_number(key, "subs.track."); t >= 0) {
+        external_sub_ = -1;
+        if (controller_) controller_->set_subtitle_track(t);
+    } else if (key == "subs.sync") {
+        open_subtitle_delay(ui);
     }
 }
 
@@ -1130,44 +1152,6 @@ void PlayerScreen::choose_source(Ui &ui, size_t i) {
     WNK_LOGI(kCat, "sources: the viewer picked link %zu %s", i, link.name.c_str());
     play_link(ui, i);
 }
-void PlayerScreen::open_subtitles(Ui &ui) {
-    auto d = std::make_unique<GlassDialog>("Subtitles");
-    Dialog *dlg = d.get();
-    auto &scroll = d->body().add<ScrollView>();
-    scroll.set_height(Dim::fixed(560));
-    auto &list = scroll.add<Column>(8);
-    const int embedded = controller_ ? controller_->subtitle_track() : -1;
-    list.add<PillButton>("Off", external_sub_ < 0 && embedded < 0 ? "check" : "", PillButton::Style::Glass, [this, dlg](Ui &u) {
-        external_sub_ = -1;
-        if (controller_) controller_->set_subtitle_track(-1);
-        dlg->dismiss(u);
-    }, 60);
-    for (size_t i = 0; i < subtitles_.size(); i++) {
-        const auto &sub = subtitles_[i];
-        list.add<PillButton>(sub.lang.empty() ? "Subtitle " + std::to_string(i + 1) : sub.lang,
-                             external_sub_ == static_cast<int>(i) ? "check" : "", PillButton::Style::Glass,
-                             [this, dlg, i](Ui &u) {
-                                 dlg->dismiss(u);
-                                 select_external_subtitle(u, i);
-                             }, 60)
-            .name = "subs.file." + std::to_string(i);
-    }
-    for (const TrackInfo &t : tracks_) {
-        if (t.type != TrackType::Subtitle || t.subtitle == SubtitleKind::None) continue;
-        const int index = t.index;
-        list.add<PillButton>(player::track_name(t), external_sub_ < 0 && embedded == index ? "check" : "", PillButton::Style::Glass,
-                             [this, dlg, index](Ui &u) {
-                                 external_sub_ = -1;
-                                 if (controller_) controller_->set_subtitle_track(index);
-                                 dlg->dismiss(u);
-                             }, 60)
-            .name = "subs.track." + std::to_string(index);
-    }
-    d->add_button("Sync", [this](Ui &u) { open_subtitle_delay(u); });
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-}
-
 void PlayerScreen::select_external_subtitle(Ui &ui, size_t index) {
     if (index >= subtitles_.size() || !s_.http) return;
     wnk::net::HttpRequest req;
@@ -1184,8 +1168,10 @@ void PlayerScreen::select_external_subtitle(Ui &ui, size_t index) {
     }
     if (!own_agent) req.headers.emplace_back("User-Agent", player::kCloudStreamUserAgent);
     ui.toast("Loading subtitles…", 1500);
+    sub_loading_ = static_cast<int>(index);
     const bool sent = s_.http->send(req, {}, life_.weak(), [this, index](wnk::net::HttpResponse res) {
         Ui *u = this->ui();
+        if (sub_loading_ == static_cast<int>(index)) sub_loading_ = -1;
         if (!res.ok()) {
             if (u) u->toast("Subtitles could not be downloaded.");
             return;
@@ -1203,7 +1189,10 @@ void PlayerScreen::select_external_subtitle(Ui &ui, size_t index) {
         if (controller_) controller_->set_subtitle_track(-1);
         WNK_LOGI(kCat, "subtitle file %zu: %zu cues", index, external_cues_.size());
     });
-    if (!sent) ui.toast("Subtitles could not be downloaded.");
+    if (!sent) {
+        sub_loading_ = -1;
+        ui.toast("Subtitles could not be downloaded.");
+    }
 }
 
 void PlayerScreen::auto_select_subtitles() {
@@ -1233,8 +1222,11 @@ void PlayerScreen::auto_select_subtitles() {
 }
 
 void PlayerScreen::open_subtitle_delay(Ui &ui) {
-    // CloudStream's subtitle offset: positive shows each line later, negative earlier.
+    // CloudStream's subtitle offset: positive shows each line later, negative earlier. Beside the panel,
+    // over the video, which plays on with the subtitles moving as the delay changes.
     auto d = std::make_unique<GlassDialog>("Subtitle sync", "Left and Right move the subtitles by a tenth of a second: positive shows them later, negative earlier.");
+    d->set_scrim(false);
+    d->anchor_top_right({1920.0f - PlayerPanel::kWidth - 24, 60.0f});
     auto &slider = d->body().add<Slider>("Delay", -10.0f, 10.0f, 0.1f, static_cast<float>(sub_delay_us_) / 1e6f,
                                          [this](Ui &, float v) { sub_delay_us_ = std::llround(v * 10.0f) * 100000; });
     slider.set_format([](float v) {
