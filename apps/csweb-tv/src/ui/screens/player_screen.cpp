@@ -178,6 +178,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
 
 PlayerScreen::~PlayerScreen() {
     if (request_ != 0) s_.runtime->cancel(request_);
+    probes_.cancel();
     save_position();
     stop_playback();
 }
@@ -194,6 +195,7 @@ void PlayerScreen::on_hide(Ui &ui) {
 }
 
 bool PlayerScreen::on_back(Ui &) {
+    probes_.cancel();
     save_position();
     stop_playback();
     return false;
@@ -247,6 +249,7 @@ void PlayerScreen::links_changed() {
             if (Ui *u = this->ui()) u->focus(skip_);
         }
     }
+    schedule_probes();
     if (!started_ && auto_skip) {
         if (Ui *u = this->ui()) start_best(*u);
     }
@@ -406,14 +409,13 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     tracks_.clear();
     loading_view_->set_visible(false);
     bar_->set_visible(true);
-    source_->set_text(link_label(link));
+    source_->set_text(link_label(link, &probes_.at(current_)));
     ui.set_clear_color(wnk::render::kTransparent);
-    std::shared_ptr<wnk::net::HttpTransport> http = s_.player_http ? s_.player_http : s_.ctx->http();
     if (!proxy.empty()) {
         WNK_LOGI(kCat, "link %zu through %s proxy %s", current_, country.empty() ? "a personal" : country.c_str(),
                  net::proxy_label(proxy).c_str());
-        http = std::make_shared<net::ProxiedTransport>(http, proxy);
     }
+    std::shared_ptr<wnk::net::HttpTransport> http = link_transport(proxy);
     controller_ = std::make_unique<PlaybackController>(player::make_source(link, http, s_.device,
                                                                            settings::preferred_max_height(*s_.settings)),
                                                        player::make_backend(s_.device),
@@ -424,7 +426,15 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
                  error.c_str());
         if (to == PlayState::Ready) {
             if (playback_start_ms_ == 0 && this->ui()) playback_start_ms_ = this->ui()->now_ms();
-            if (current_ < links_.size()) populate_quality_badges(links_[current_], &snap);
+            if (current_ < links_.size()) {
+                populate_quality_badges(links_[current_], &snap);
+                // The player knows the real length: it stands in for a probe that could not tell.
+                const TrackInfo *video = snap.info.best(TrackType::Video);
+                const int w = snap.format.video ? snap.format.video->width : video ? video->width : 0;
+                const int h = snap.format.video ? snap.format.video->height : video ? video->height : 0;
+                const int64_t d = snap.info.duration_us != kNoTime && snap.info.duration_us > 0 ? snap.info.duration_us / 1000 : 0;
+                probes_.learn(current_, d, w, h);
+            }
             controller_->set_video_area({0, 0, 1920, 1080});
             // GeneratorPlayer.getPos: continue where the viewer stopped (not past 95 %).
             if (!resumed_) {
@@ -476,6 +486,55 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     show_controls();
 }
 
+std::shared_ptr<wnk::net::HttpTransport> PlayerScreen::link_transport(const std::string &proxy) const {
+    std::shared_ptr<wnk::net::HttpTransport> http = s_.player_http ? s_.player_http : s_.ctx->http();
+    if (!proxy.empty() && http) http = std::make_shared<net::ProxiedTransport>(http, proxy);
+    return http;
+}
+
+void PlayerScreen::schedule_probes() {
+    if (!s_.prober) return;
+    const double now = ui() ? ui()->now_ms() : 0;
+    // A link whose provider goes through a free proxy waits until the player has found one.
+    auto proxy_for = [this](const runtime::Link &link, bool *ready) {
+        const settings::ProxyRule rule = proxy_rule(link);
+        *ready = true;
+        if (rule.type == settings::ProxyRule::Type::Personal) return rule.url;
+        if (rule.type != settings::ProxyRule::Type::Free || !s_.proxy) return std::string();
+        const std::string proxy = s_.proxy->current(rule.country);
+        *ready = !proxy.empty();
+        return proxy;
+    };
+    probes_.schedule(
+        player::sort_links(links_, link_preferences()), links_.size(),
+        [this, proxy_for](size_t i) {
+            bool ready = false;
+            proxy_for(links_[i], &ready);
+            return ready || !player::probeable(links_[i]);
+        },
+        [this, proxy_for](size_t i, const wnk::async::CancellationToken &token) -> std::string {
+            const runtime::Link &link = links_[i];
+            if (!player::probeable(link)) return player::is_torrent(link) ? "a torrent" : "cannot play";
+            bool ready = false;
+            const std::string proxy = proxy_for(link, &ready);
+            player::ProbeJob job{link, link_transport(proxy), s_.device, settings::preferred_max_height(*s_.settings)};
+            if (!job.http) return "no network";
+            const bool started = s_.prober->probe(std::move(job), token, life_.weak(), [this, i](player::LinkProbe p) {
+                probe_done(i, std::move(p));
+            });
+            return started ? std::string() : std::string("the prober has stopped");
+        },
+        now);
+}
+
+void PlayerScreen::probe_done(size_t index, player::LinkProbe probe) {
+    if (index >= links_.size()) return;
+    WNK_LOGI(kCat, "probe: link %zu %s (%s): %s", index, links_[index].name.c_str(), host_of(links_[index].url).c_str(),
+             player::probe_log_text(probe).c_str());
+    probes_.finish(index, std::move(probe));
+    schedule_probes();
+}
+
 void PlayerScreen::poll_torrent(Ui &ui) {
     // Every 2 s while the bar is up (CloudStream shows the torrent's state on its player too).
     if (torrent_hash_.empty() || !s_.torrent || torrent_polling_ || !bar_->visible()) return;
@@ -513,9 +572,10 @@ player::LinkPreferences PlayerScreen::link_preferences() const {
     return p;
 }
 
-std::string PlayerScreen::link_label(const runtime::Link &l) const {
+std::string PlayerScreen::link_label(const runtime::Link &l, const player::LinkProbe *probe) const {
     std::string label = l.name.empty() ? l.source : l.name;
-    std::string q = runtime::quality_label(l.quality);
+    std::string q = probe ? player::resolution_label(probe->width, probe->height) : std::string();
+    if (q.empty()) q = runtime::quality_label(l.quality);
     if (q.empty()) {
         if (player::is_4k(l)) q = "4K";
         else if (player::is_1080p(l)) q = "1080p";
@@ -634,6 +694,12 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
 
 void PlayerScreen::update(Ui &ui, float dt) {
     Screen::update(ui, dt);
+    if (const auto expired = probes_.expire(ui.now_ms()); !expired.empty()) {
+        for (size_t i : expired) {
+            WNK_LOGI(kCat, "probe: link %zu %s: %s", i, links_[i].name.c_str(), player::probe_log_text(probes_.at(i)).c_str());
+        }
+        schedule_probes();
+    }
     if (held_pending_) {
         held_pending_ = false;
         next_pending_ = false;
@@ -727,9 +793,15 @@ void PlayerScreen::open_sources(Ui &ui) {
     View *current = nullptr;
     for (size_t i : player::sort_links(links_, link_preferences())) {
         const auto &l = links_[i];
-        std::string text = link_label(l);
-        if (!player::playable(l)) text += "  ·  not supported (" + player::unsupported_reason(l) + ")";
-        else if (errored_.count(i)) text += "  ·  failed";
+        const player::LinkProbe &probe = probes_.at(i);
+        std::string text = link_label(l, &probe), suffix;
+        if (!player::playable(l)) {
+            text += "  ·  not supported (" + player::unsupported_reason(l) + ")";
+        } else {
+            // How long the video is (another episode, a movie or a trailer gives itself away).
+            if (player::probeable(l) || probe.duration_ms > 0) suffix = "  ·  " + player::probe_summary(probe);
+            if (errored_.count(i)) suffix += "  ·  failed";
+        }
         auto &b = list.add<PillButton>(text, i == current_ ? "check" : "", PillButton::Style::Glass, [this, dlg, i](Ui &u) {
             dlg->dismiss(u);
             if (player::playable(links_[i])) {
@@ -738,6 +810,7 @@ void PlayerScreen::open_sources(Ui &ui) {
                 play_link(u, i);
             }
         }, 60);
+        if (!suffix.empty()) b.set_suffix(suffix);
         b.name = "sources." + std::to_string(i);
         if (i == current_) current = &b;
     }

@@ -6,6 +6,8 @@
 //   - when loading ends (or the viewer skips, or a link reaches AUTO_SKIP_PRIORITY) it plays the best
 //     link (player/link_priority.hpp);
 //   - a link that fails is marked and the next one is tried (nextMirror); none left: "No links found";
+//   - each link's length and picture size are read as links arrive (player/link_probe, the fork's
+//     LinkDurationProber) and shown in Sources;
 //   - Sources, Subtitles (the plugin's subtitle files and the stream's own tracks) and Audio are
 //     chosen from the controls;
 //   - it starts where the viewer stopped (getPos), saves the position as it plays
@@ -19,6 +21,7 @@
 
 #include "app/router.hpp"
 #include "player/link_priority.hpp"
+#include "player/link_probe.hpp"
 #include "player/subtitle_file.hpp"
 #include "settings/proxy_rules.hpp"
 #include "runtime/runtime_types.hpp"
@@ -70,6 +73,11 @@ class PlayerScreen : public wnk::ui::Screen {
     // Opens `link` in a new player, through `proxy` when not empty: a free one of `country`, or the
     // user's own when `country` is empty.
     void open_link(wnk::ui::Ui &ui, const runtime::Link &link, const std::string &proxy, const std::string &country);
+    // The player's transport, through `proxy` when not empty.
+    std::shared_ptr<wnk::net::HttpTransport> link_transport(const std::string &proxy) const;
+    // Link lengths (player/link_probe): the best links not probed yet start probing, a few at a time.
+    void schedule_probes();
+    void probe_done(size_t index, player::LinkProbe probe);
     void poll_torrent(wnk::ui::Ui &ui);  // the torrent's seeds, peers and speed on the control bar
     void next_mirror(wnk::ui::Ui &ui);
     void no_links(const std::string &why, bool link_hints = true);
@@ -86,7 +94,8 @@ class PlayerScreen : public wnk::ui::Screen {
     void play_next(wnk::ui::Ui &ui);
     void play_episode(wnk::ui::Ui &ui, size_t index);
     void open_episodes(wnk::ui::Ui &ui);
-    std::string link_label(const runtime::Link &l) const;
+    // The link's name and quality (the probed picture when known), DV and Atmos tags.
+    std::string link_label(const runtime::Link &l, const player::LinkProbe *probe = nullptr) const;
     player::LinkPreferences link_preferences() const;
     void populate_quality_badges(const runtime::Link &link, const wnk::media::PlaybackSnapshot *snap = nullptr);
 
@@ -95,6 +104,7 @@ class PlayerScreen : public wnk::ui::Screen {
     std::vector<runtime::Link> links_;
     std::vector<runtime::Subtitle> subtitles_;
     std::set<size_t> errored_;
+    player::LinkProbes probes_;  // each link's length and picture, by index into links_
     runtime::RuntimeClient::RequestId request_ = 0;
     bool loading_ = true;
     bool started_ = false;   // a link was chosen (GeneratorPlayer.isPlayerActive)

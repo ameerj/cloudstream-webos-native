@@ -24,6 +24,9 @@ namespace csweb::player {
 std::unique_ptr<wnk::media::MediaBackend> make_backend(const wnk::media::DeviceMediaCaps &device);
 std::unique_ptr<wnk::media::MediaSource> make_source(const runtime::Link &link, std::shared_ptr<wnk::net::HttpTransport> http,
                                                      const wnk::media::DeviceMediaCaps &device, int max_height = 2160);
+// The tallest video rendition make_source lets an adaptive stream pick: `max_height`, and 1080 on a
+// panel that is not UHD.
+int adaptive_max_height(const wnk::media::DeviceMediaCaps &device, int max_height);
 bool is_adaptive(const runtime::Link &link);
 // The content key of a ClearKey link (normalised to hex), empty otherwise.
 wnk::media::ContentKeys clearkey_keys(const runtime::Link &link);

@@ -4,6 +4,7 @@
 #include "app/deep_link.hpp"
 #include "core/core_dumps.hpp"
 #include "player/link_priority.hpp"
+#include "player/link_probe.hpp"
 #include "runtime/network_settings.hpp"
 #include "runtime/runtime_launcher.hpp"
 #include "settings/preferences.hpp"
@@ -131,6 +132,8 @@ void Application::on_start(wnk::app::Context &ctx) {
         proxy_ = std::make_unique<net::ProxyPool>(transport, ctx.pool(), ctx.dispatcher());
         services_.proxy = proxy_.get();
     }
+    prober_ = std::make_unique<player::LinkProber>(ctx.dispatcher());
+    services_.prober = prober_.get();
 
     plugins::PluginManager::Deps deps;
     deps.http = ctx.http();
