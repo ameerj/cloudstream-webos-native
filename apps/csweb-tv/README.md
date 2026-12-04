@@ -72,7 +72,10 @@ the comment at the top of each screen names the classes. Known differences:
   Down from Clear history goes to the Continue watching card below it.
 - Back to Home focuses the card that was opened, as the user's Fire TV fork does (FocusRestorer): when
   Continue watching was rebuilt meanwhile (an episode played from it), the same show, which may have
-  moved to the front, else the same place in its row.
+  moved to the front, else the same place in its row. Back from Search, Library or Settings with
+  Home's focus in the top bar focuses that page's tab, as CloudStream's navigation rail stays on the
+  item that opened the page (also when the TV's search opened Search while Home was elsewhere in the
+  bar).
 - Links are ordered with CloudStream's default quality profile; per-profile priorities, hidden
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available). As in the fork, some sources have a

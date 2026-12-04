@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/router.hpp"
 
+#include <utility>
+
 #include "ui/screens/details_screen.hpp"
 #include "ui/screens/extensions_screen.hpp"
 #include "ui/screens/home_screen.hpp"
@@ -17,6 +19,7 @@ Router::Router(Services &services, wnk::ui::Navigator &nav) : s_(services), nav_
 
 void Router::open_tab(wnk::ui::Ui &ui, Tab tab) {
     nav_.pop_to_root(ui);  // Home is the root
+    tab_over_home_ = tab;
     switch (tab) {
         case Tab::Home: break;
         case Tab::Search: nav_.push(ui, std::make_unique<ui::SearchScreen>(s_)); break;
@@ -27,9 +30,12 @@ void Router::open_tab(wnk::ui::Ui &ui, Tab tab) {
 
 void Router::open_search(wnk::ui::Ui &ui, const std::string &query) {
     nav_.pop_to_root(ui);
+    tab_over_home_ = Tab::Search;
     auto &screen = static_cast<ui::SearchScreen &>(nav_.push(ui, std::make_unique<ui::SearchScreen>(s_)));
     screen.start_query(ui, query);
 }
+
+Router::Tab Router::take_tab_over_home() { return std::exchange(tab_over_home_, Tab::Home); }
 
 void Router::open_details(wnk::ui::Ui &ui, const std::string &provider, const runtime::SearchResult &item, bool resume) {
     nav_.push(ui, std::make_unique<ui::DetailsScreen>(s_, provider.empty() ? item.api_name : provider, item, resume));

@@ -44,6 +44,7 @@ TopBar::TopBar(app::Router &router, Tab current) : Row(0), router_(router) {
         const Tab tab = it.tab;
         auto &b = nav.add_tab(it.text, it.icon, [&router, tab](Ui &ui) { router.open_tab(ui, tab); });
         b.name = std::string("nav.") + it.text;
+        tabs_[static_cast<size_t>(tab)] = &b;
         if (tab == current) current_tab_ = &b;
     }
     nav.set_selected(static_cast<size_t>(current));

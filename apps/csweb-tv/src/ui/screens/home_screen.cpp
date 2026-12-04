@@ -212,8 +212,18 @@ HomeScreen::~HomeScreen() { cancel_requests(); }
 
 void HomeScreen::on_show(Ui &ui) {
     Screen::on_show(ui);
-    if (!shown_) ui.focus(top_->current_tab());  // not the profile button before it
-    else restore_focus(ui);
+    const app::Router::Tab left = s_.router->take_tab_over_home();
+    if (!shown_) {
+        ui.focus(top_->current_tab());  // not the profile button before it
+    } else {
+        restore_focus(ui);
+        // Back from Search, Library or Settings to a focus left in the bar (the tab that opened the
+        // page, or wherever Home was when the TV's search opened Search): that page's tab, where the
+        // viewer comes back from. A card focused before stays focused.
+        const View *f = ui.focused();
+        if (left != app::Router::Tab::Home && (f == nullptr || top_->is_ancestor_of(f)) && ui.focus(top_->tab(left)))
+            ui.snap_focus_ring();
+    }
     shown_ = true;
     covered_ = false;
     refresh(ui);
