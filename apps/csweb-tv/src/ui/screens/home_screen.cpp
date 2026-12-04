@@ -34,6 +34,20 @@ const wnk::Size kPosterCell{theme::kPosterW, theme::kPosterH + 56};
 const wnk::Size kStillCell{theme::kStillW, theme::kStillH + 56};
 constexpr float kBannerH = 760;   // the featured banner, under the top bar
 constexpr float kTopClear = 200;  // the top bar's height plus a gap, when there is no banner
+
+bool holds(const View *ancestor, const View *v) {
+    for (; v != nullptr; v = v->parent()) {
+        if (v == ancestor) return true;
+    }
+    return false;
+}
+
+bool shown_in(const View *v, const View *screen) {
+    for (; v != nullptr && v != screen; v = v->parent()) {
+        if (!v->visible()) return false;
+    }
+    return true;
+}
 }  // namespace
 
 HomeScreen::HomeScreen(app::Services &s) : Screen("Home"), s_(s) {
@@ -157,8 +171,56 @@ HomeScreen::~HomeScreen() { cancel_requests(); }
 void HomeScreen::on_show(Ui &ui) {
     Screen::on_show(ui);
     if (!shown_) ui.focus(top_->current_tab());  // not the profile button before it
+    else restore_focus(ui);
     shown_ = true;
+    covered_ = false;
     refresh(ui);
+}
+
+std::vector<View *> HomeScreen::page_lines() const {
+    std::vector<View *> lines = {hero_buttons_, state_button_, resume_title_, resume_rail_, because_rail_};
+    for (const auto &r : rows_) lines.push_back(r->rail);
+    return lines;
+}
+
+void HomeScreen::on_hide(Ui &ui) {
+    Screen::on_hide(ui);
+    covered_ = true;
+}
+
+void HomeScreen::on_descendant_focused(Ui &ui, View *child, View *focused) {
+    Screen::on_descendant_focused(ui, child, focused);
+    if (covered_) return;  // the Navigator's own restore on the way back (restore_focus follows)
+    back_to_ = {};
+    for (View *line : page_lines()) {
+        auto *rail = dynamic_cast<CollectionView *>(line);
+        if (rail == nullptr || !rail->is_ancestor_of(focused)) continue;
+        back_to_.rail = rail;
+        back_to_.index = rail->focused_index();
+        if (rail == resume_rail_ && back_to_.index < resume_.size()) {
+            back_to_.show = resume_[back_to_.index].show.provider + "\n" + resume_[back_to_.index].show.url;
+        }
+        break;
+    }
+}
+
+// Coming back to Home, the Navigator focuses the card Home last had focused, unless that card is
+// gone: Continue watching is built again when the library changes (an episode played from it), and
+// with its cards gone focus fell to the first view of the page, the Profiles button. The card is then
+// found again: the same show in Continue watching (it may have moved to the front), else the same
+// place in its row.
+void HomeScreen::restore_focus(Ui &ui) {
+    CollectionView *rail = back_to_.rail;
+    const auto lines = page_lines();
+    if (rail == nullptr || std::find(lines.begin(), lines.end(), rail) == lines.end()) return;  // rows reloaded since
+    if (ui.has_focus_within(rail) || rail->count() == 0 || !shown_in(rail, this)) return;
+    size_t index = std::min(back_to_.index, rail->count() - 1);
+    if (rail == resume_rail_ && !back_to_.show.empty()) {
+        for (size_t i = 0; i < resume_.size(); i++) {
+            if (resume_[i].show.provider + "\n" + resume_[i].show.url == back_to_.show) index = i;
+        }
+    }
+    if (rail->focus_index(ui, index)) ui.snap_focus_ring();
 }
 
 void HomeScreen::update_because() {
@@ -280,6 +342,7 @@ void HomeScreen::refresh(Ui &ui) {
 void HomeScreen::load(Ui &ui, const std::string &provider) {
     cancel_requests();
     rows_.clear();
+    back_to_ = {};
     rows_box_->clear_children();
     hero_seen_.clear();
     hero_set_ = false;
@@ -326,22 +389,6 @@ void HomeScreen::update(Ui &ui, float dt) {
     }
 }
 
-namespace {
-bool holds(const View *ancestor, const View *v) {
-    for (; v != nullptr; v = v->parent()) {
-        if (v == ancestor) return true;
-    }
-    return false;
-}
-
-bool shown_in(const View *v, const View *screen) {
-    for (; v != nullptr && v != screen; v = v->parent()) {
-        if (!v->visible()) return false;
-    }
-    return true;
-}
-}  // namespace
-
 // Up goes to the line of the page above the focused one (hero buttons, Continue watching, the rows),
 // even while that line is scrolled under the top bar: by geometry alone the bar's buttons were nearer,
 // so Up from a card went to the Source button, and Up from there to the row above (which remembers
@@ -350,8 +397,7 @@ bool shown_in(const View *v, const View *screen) {
 bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     if (e.action == wnk::input::Action::Up && e.phase != wnk::input::Phase::Release) {
         const View *f = ui.focused();
-        std::vector<View *> lines = {hero_buttons_, state_button_, resume_title_, resume_rail_, because_rail_};
-        for (const auto &r : rows_) lines.push_back(r->rail);
+        const std::vector<View *> lines = page_lines();
         for (size_t i = lines.size(); f != nullptr && i-- > 0;) {
             if (!holds(lines[i], f)) continue;
             for (size_t j = i; j-- > 0;) {

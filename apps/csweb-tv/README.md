@@ -68,6 +68,9 @@ the comment at the top of each screen names the classes. Known differences:
 - Up on Home goes to the line of the page above (a row at the card it remembers, Clear history, the
   hero), also while that line is scrolled under the top bar, and to the top bar from the top line;
   Up from the top bar stays there.
+- Back to Home focuses the card that was opened, as the user's Fire TV fork does (FocusRestorer): when
+  Continue watching was rebuilt meanwhile (an episode played from it), the same show, which may have
+  moved to the front, else the same place in its row.
 - Links are ordered with CloudStream's default quality profile; per-profile priorities, hidden
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available). As in the fork, some sources have a

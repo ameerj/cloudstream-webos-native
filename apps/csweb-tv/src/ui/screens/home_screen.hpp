@@ -34,10 +34,12 @@ class HomeScreen : public wnk::ui::Screen {
     explicit HomeScreen(app::Services &s);
     ~HomeScreen() override;
     void on_show(wnk::ui::Ui &ui) override;
+    void on_hide(wnk::ui::Ui &ui) override;
 
  protected:
     void update(wnk::ui::Ui &ui, float dt) override;
     bool on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) override;
+    void on_descendant_focused(wnk::ui::Ui &ui, wnk::ui::View *child, wnk::ui::View *focused) override;
 
  private:
     struct Row {
@@ -70,6 +72,10 @@ class HomeScreen : public wnk::ui::Screen {
     // "Because you watched …" (issue #37): the most recent Continue watching show's recommendations
     // (its LoadResponse.recommendations, from its own provider), loaded once per show.
     void update_because();
+    // The focusable lines of the page, top to bottom: hero buttons, the state button, Clear history,
+    // Continue watching, Because you watched, the rows.
+    std::vector<wnk::ui::View *> page_lines() const;
+    void restore_focus(wnk::ui::Ui &ui);
 
     app::Services &s_;
     std::string provider_;  // shown provider name ("" when none)
@@ -106,6 +112,13 @@ class HomeScreen : public wnk::ui::Screen {
     std::vector<runtime::SearchResult> because_items_;
     std::string because_provider_, because_key_;  // the show they came from (provider + url)
     bool because_loading_ = false;
+    // The row card focused last (the show, in Continue watching), found again on the way back.
+    struct BackTo {
+        wnk::ui::CollectionView *rail = nullptr;
+        size_t index = 0;
+        std::string show;  // provider + "\n" + url
+    } back_to_;
+    bool covered_ = false;  // another screen is over Home
     std::vector<library::Resume> resume_;
     core::Signal::Subscription library_sub_;
     core::Signal::Subscription profile_sub_;  // another profile: its home source
