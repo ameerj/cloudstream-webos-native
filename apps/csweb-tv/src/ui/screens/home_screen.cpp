@@ -66,6 +66,26 @@ View *beside(View *line, const View *from, bool right) {
     visit(*line);
     return best;
 }
+
+// Focuses the card of `rail` under the middle of `from` (else the nearest), of the cards on screen.
+bool focus_card_below(Ui &ui, CollectionView &rail, const View &from) {
+    const wnk::Rect shown = rail.screen_rect();
+    const float x = from.screen_rect().cx();
+    size_t best = rail.count();
+    float best_d = 0;
+    for (size_t i = 0; i < rail.count(); i++) {
+        const View *c = rail.cell(i);
+        if (c == nullptr) continue;
+        const wnk::Rect r = c->screen_rect();
+        if (r.right() <= shown.x || r.x >= shown.right()) continue;
+        const float d = x < r.x ? r.x - x : x > r.right() ? x - r.right() : 0;
+        if (best == rail.count() || d < best_d) {
+            best = i;
+            best_d = d;
+        }
+    }
+    return best < rail.count() && rail.focus_index(ui, best);
+}
 }  // namespace
 
 HomeScreen::HomeScreen(app::Services &s) : Screen("Home"), s_(s) {
@@ -417,6 +437,9 @@ void HomeScreen::update(Ui &ui, float dt) {
 // row handles that) and stops at its ends; the hero's buttons and Clear history move among their own.
 // By geometry alone Left from a row's first card went up to the hero's Details button, and Left from
 // there to a card of a row far below whose cards were scrolled past the left edge.
+//
+// Down from a line of buttons onto a row (Clear history above Continue watching) goes to the card
+// below the button, not to the card the row remembers, which may be anywhere along it.
 bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     using wnk::input::Action;
     if (e.phase == wnk::input::Phase::Release) return Screen::on_action(ui, e);
@@ -433,6 +456,14 @@ bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
             if (View *next = beside(lines[at], f, e.action == Action::Right)) ui.focus(next);
         }
         return true;
+    }
+    if (e.action == Action::Down && rail_at == nullptr) {
+        for (size_t j = at + 1; j < lines.size(); j++) {
+            if (!shown_in(lines[j], this)) continue;
+            auto *rail = dynamic_cast<CollectionView *>(lines[j]);
+            if (rail == nullptr || rail->count() == 0) break;  // geometry: the next line's buttons, or nothing
+            return focus_card_below(ui, *rail, *f) || Screen::on_action(ui, e);
+        }
     }
     if (e.action == Action::Up) {
         for (size_t j = at; j-- > 0;) {
