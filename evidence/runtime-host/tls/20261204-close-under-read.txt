@@ -1,0 +1,52 @@
+Closing TLS sockets under a read in another thread (docs/runtime/tls.md), runtime-tests/tls-close/run.sh.
+2026-12-04, alpine:edge containers on the host (x86_64). Runtime from the pinned inputs (tools/build-runtime.sh;
+the x86_64 dist with runtime/make_dist.py, its boot image with runtime/make-aot.sh x86_64 /tmp/org.csweb.tv/rt).
+Each round: three runtime processes, 16 threads each against slow_tls_server.py (64 MiB bodies, sent slowly):
+  socket  640 TLS sockets (OkHttp's layering), each closed by another thread 0-20 ms into the body
+  okhttp  320 calls through CloudStream's OkHttp, responses closed unread (100 ms discard, then Okio's watchdog)
+  url     320 HttpsURLConnection requests, bodies closed unread, default socket factory
+csweb-host.dex before: 9da4d9dff4e267fe43d74b8a3c8aa21b5d924335598cd76fd23e63fdee9be2a3 (feature-parity)
+csweb-host.dex after:  0691a6af8ebf69c09718920ead1616c4cb5627f3ff38dea56650b7de2ea665f4 (CloseSafeSSLSocket)
+
+Before, no boot image, 3 rounds: 0 passed, 9 failed
+  round 1 socket: FAILED, exit status 139   Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR) fault addr 0x10
+  round 1 okhttp: FAILED, exit status 139   Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR) fault addr 0
+  round 1 url: FAILED                       #00 pc 000000000009529b  lib/libwolfssl.so.46 (wolfSSL_read+18)
+  round 2 socket: FAILED                    #00 pc 000000000001a661  lib/libwolfssl.so.46
+  round 2 okhttp: FAILED, exit status 139   #00 pc 000000000009529b  lib/libwolfssl.so.46 (wolfSSL_read+18)
+  round 2 url: FAILED                       Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR)
+  round 3 socket: FAILED, exit status 139   Fatal signal 11 (SIGSEGV), code 1 (SEGV_MAPERR)
+  round 3 okhttp: FAILED, exit status 139   #00 pc 000000000009529b  lib/libwolfssl.so.46 (wolfSSL_read+18)
+  round 3 url: FAILED, exit status 139      #00 pc 0000000000035985  usr/lib/libstdc++.so.6 (_Rb_tree_rebalance_for_erase)
+Before, with the boot image (as on the TV), 3 rounds: 0 passed, 9 failed
+  SIGSEGV in libwolfssl: wolfSSL_read+18, wolfSSL_accept+153 (from wolfSSL_negotiate, inside wolfSSL_read on a freed
+  session), wolfSSL_SSL_CTX_remove_session+77
+  An OkHttp thread named after its URL (".0.0.1:8443/..."), as on the TV ("t-peach.sbs/...").
+Before: one OkHttp GET of https://www.cloudflare.com/ closed unread: Segmentation fault.
+
+After (final DEX), no boot image, 5 rounds: 15 passed, 0 failed
+  round 1 socket: ok: 640 connections in 2020 ms, outcomes {closed: SocketException Socket closed=640}
+  round 1 okhttp: ok: 320 connections in 3877 ms, outcomes {closed unread=320}
+  round 1 url: ok: 320 connections in 4217 ms, outcomes {closed unread=320}
+  ... (the same for every round; okhttp sometimes "call SSLHandshakeException: received alert fatal error (-313)"
+  for 1 or 2 of 320 calls: the concurrent-handshake issue below, also before the change)
+After, with the boot image, 3 rounds: 9 passed, 0 failed
+After, with the boot image, 20-round soak: 60 passed, 0 failed (25,600 sockets closed under a read; one okhttp
+  call failed its handshake with -313, as above)
+
+OkHttp protocol (ALPN) through the runtime, before and after: http/1.1 for www.google.com, www.cloudflare.com,
+github.com, http2.pro (OkHttp does not negotiate ALPN with wolfJSSE either way).
+HttpsURLConnection after (default factory now org.csweb.compat.CloseSafeSSLSocket$Factory): example.com 200,
+archive.org 200 (same cipher suites as before); expired.badssl.com refused (-151), self-signed.badssl.com refused
+(-275).
+
+Separate, before and after alike (docs/runtime/tls.md, "concurrent handshakes to one host"): 16 threads x 60
+sequential OkHttp requests with "Connection: close" to one local TLS 1.3 server, 18 processes (9 with each DEX):
+3 died with SIGILL in libwolfssl (ud2 of a memcpy bounds check; pc 0x34435 + 0x3e000, near FillSigner), 2 before
+and 1 after the change; the server logged BINDER_DOES_NOT_VERIFY for the handshakes that failed with -313.
+
+aarch64 (the TV's dist) under qemu-aarch64 user mode: ART died at start or soon after in most processes, before
+and after the change alike (with -Xint too), so it says nothing about the fix; the aarch64 check is on the TV.
+The TV's dist, tools/build-runtime.sh with the change: runtime-aarch64/csweb/csweb-host.dex 0691a6af… (the same
+DEX as above), csweb/oat/arm64/csweb-host.odex fd2dabb317b91eba… compiled against it; boot image unchanged in
+content (no boot jar changed).
