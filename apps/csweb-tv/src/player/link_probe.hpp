@@ -33,6 +33,7 @@ struct LinkProbe {
     int width = 0, height = 0;  // the picture (HLS/DASH: the tallest rendition the player may pick); 0 unknown
     std::string container;      // the demuxer's name for it ("hls", "dash", "mov,mp4,m4a,3gp,3g2,mj2"...)
     std::string error;          // Failed or Skipped: why (no URL queries)
+    bool timed_out = false;     // Failed: it did not finish in time (a slow server)
     bool from_player = false;   // learned from the player while it played the link, not probed
     double took_ms = 0;         // how long the probe took
 

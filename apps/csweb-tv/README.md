@@ -106,7 +106,10 @@ the comment at the top of each screen names the classes. Known differences:
   default; the fork's AutoSkipLoading): playback starts as soon as a source's video could be read
   and fits the reference, without waiting for loading to end or for Skip loading ("auto start:").
   A source the player picked that has not started playing 20 s after it was opened is marked failed
-  and the next is tried, if there is one ("watchdog:").
+  and the next is tried, if there is one ("watchdog:"). A source whose length could not be read in
+  20 s (a slow server; a probe that fails at once is a broken link) counts as of unknown length: once
+  no length is still being read and none fits, auto start does not wait for the remaining links
+  either (CineStream went on loading links for two more minutes) and starts the best ranked source.
 - The player's side panel (the fork's SourcePanel, aebbe482 and after; `ui/widgets/player_panel`,
   rows from `player/panel_page`): sources, video quality and audio, subtitles and speed are chosen in
   one panel on the right of the video, which plays on full screen behind it, never paused or dimmed;

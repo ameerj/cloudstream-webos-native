@@ -117,6 +117,16 @@ bool LinkChoice::auto_start_ready() const {
     return std::any_of(links.begin(), links.end(), [this](size_t i) { return !at(i).last_resort && fits(i); });
 }
 
+std::optional<size_t> LinkChoice::unknown_length_start() const {
+    if (!options_.check_durations || auto_start_ready()) return std::nullopt;
+    const std::vector<size_t> links = usable();
+    if (std::any_of(links.begin(), links.end(), [this](size_t i) { return at(i).pending; })) return std::nullopt;
+    for (size_t i : links) {
+        if (!at(i).last_resort && at(i).timed_out && at(i).duration_ms <= 0) return i;
+    }
+    return std::nullopt;
+}
+
 const char *why_text(LinkChoice::Why why) {
     switch (why) {
         case LinkChoice::Why::Fits: return "its length fits";

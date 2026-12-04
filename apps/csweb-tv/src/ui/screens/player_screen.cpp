@@ -320,6 +320,7 @@ player::LinkChoice PlayerScreen::link_choice() const {
         states[i].duration_ms = p.duration_ms;
         states[i].pending = player::probeable(links_[i]) && !p.finished();
         states[i].last_resort = player::is_last_resort(links_[i]);
+        states[i].timed_out = p.timed_out;
     }
     player::ChoiceOptions o;
     o.hide_wrong = settings::hide_wrong_duration_sources(*s_.settings);
@@ -420,6 +421,16 @@ void PlayerScreen::check_sources(Ui &ui) {
                  player::duration_label(choice.reference_ms()).c_str(), links_.size());
         start_best(ui);
         return;
+    }
+    // A link's length could not be read in time (a slow server) and nothing else is being measured:
+    // its length is unknown, and the remaining links (minutes, for some plugins) are not waited for.
+    if (!started_ && loading_ && start_wait_until_ms_ == 0 && settings::auto_start_matching_source(*s_.settings)) {
+        if (const auto slow = choice.unknown_length_start()) {
+            WNK_LOGI(kCat, "auto start: the length of link %zu %s could not be read in time and no other link fits; "
+                     "not waiting for the other links (%zu found)", *slow, links_[*slow].name.c_str(), links_.size());
+            start_best(ui);
+            return;
+        }
     }
 
     // GeneratorPlayer.switchAwayFromWrongDuration: only a link the player picked, at most twice.

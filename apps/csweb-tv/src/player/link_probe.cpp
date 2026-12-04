@@ -193,6 +193,7 @@ void LinkProbes::learn(size_t index, int64_t duration_ms, int width, int height)
     if (p.state != LinkProbe::State::Probing) {
         p.state = LinkProbe::State::Done;
         p.error.clear();
+        p.timed_out = false;
     }
 }
 
@@ -209,6 +210,7 @@ std::vector<size_t> LinkProbes::expire(double now_ms) {
         } else {
             s.probe.state = LinkProbe::State::Failed;
             s.probe.error = "timed out";
+            s.probe.timed_out = true;
         }
         out.push_back(i);
     }

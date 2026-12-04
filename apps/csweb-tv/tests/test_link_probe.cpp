@@ -117,6 +117,7 @@ TEST("probes run best links first, a few at a time, and give up after the timeou
     CHECK_EQ(expired[0], size_t(1));
     CHECK(tokens[1].cancelled());
     CHECK(probes.at(1).state == LinkProbe::State::Failed);
+    CHECK(probes.at(1).timed_out);
     CHECK(!tokens[2].cancelled());
     probes.cancel();
     CHECK(tokens[2].cancelled());
