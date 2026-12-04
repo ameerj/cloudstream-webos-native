@@ -159,6 +159,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     starter_hud_ = &add<wnk::ui::Row>();
     starter_hud_->set_width(Dim::fill());
     starter_hud_->set_align(Align::Stretch, Align::Start);
+    starter_hud_->set_justify(Align::End);  // the badges at the right (a Row places children by justify)
     starter_hud_->set_padding({theme::kSafeX, 48, theme::kSafeX, 0});
     starter_badge_row_ = &starter_hud_->add<wnk::ui::Row>(10);
     starter_badge_row_->set_align(Align::End, Align::Start);
