@@ -1,7 +1,7 @@
 # Kit patches
 
 The project builds on Native App Kit `c8eec8b5bd61b61cb7c8369743bf9b2097694afc` (upstream `main`,
-2026-11-23) with this project's patches 0008-0018 applied on top. `external/webos-native-app-kit` is a
+2026-11-23) with this project's patches 0008-0019 applied on top. `external/webos-native-app-kit` is a
 checkout of that commit plus the `*.patch` files here, in name order, made or checked by
 `tools/fetch-kit.sh` (which holds the pinned commit; CI uses it too):
 
@@ -26,6 +26,7 @@ it has no local changes; patches that do not apply leave it at the pinned commit
 | [0016 still placeholder](0016-still-placeholder.md) | `ImageView` without a URL: a still placeholder (it pulsed, so its screen never idled) | not yet offered |
 | [0017 collection whole lines](0017-collection-whole-lines.md) | `CollectionView` scrolls by whole lines: no cell cut at the start edge | not yet offered |
 | [0018 default ignorables](0018-default-ignorables.md) | Zero-width and other default-ignorable characters draw as nothing (`is_default_ignorable`) | not yet offered |
+| [0019 subtitle text area](0019-subtitle-text-area.md) | `SubtitleView::set_text_area`: text subtitles laid out in a part of the screen (beside a panel) | not yet offered |
 
 From kit `5f91c56` to `c8eec8b` the project built on upstream commits without local
 changes; the notes below are the record of the patches before that, and of later changes made
