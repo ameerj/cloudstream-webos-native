@@ -83,6 +83,11 @@ void TopBar::draw(Ui &ui) {
                   glass::scroll_shift(*this));
 }
 
+bool TopBar::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
+    if (e.action == wnk::input::Action::Up && e.phase != wnk::input::Phase::Release) return true;
+    return Row::on_action(ui, e);
+}
+
 void TopBar::show_profile() {
     const auto &s = router_.services();
     const profiles::Profile &p = s.profiles.current();

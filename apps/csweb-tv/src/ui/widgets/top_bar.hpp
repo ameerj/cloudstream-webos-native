@@ -28,6 +28,8 @@ class TopBar : public wnk::ui::Row {
 
  protected:
     void draw(wnk::ui::Ui &ui) override;
+    // Nothing is above the bar: Up from it stays (geometry found rows scrolled away under it).
+    bool on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) override;
 
  private:
     void show_profile();

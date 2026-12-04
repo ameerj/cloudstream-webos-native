@@ -70,6 +70,7 @@ HomeScreen::HomeScreen(app::Services &s) : Screen("Home"), s_(s) {
     hero_plot_ = &hero_->add<Label>("");
     hero_plot_->set_color(theme::kTextSecondary).set_font_size(theme::kLabel).set_max_lines(3);
     auto &buttons = hero_->add<wnk::ui::Row>(18);
+    hero_buttons_ = &buttons;
     buttons.set_padding({0, 14, 0, 0});
     hero_play_ = &buttons.add<PillButton>("Details", "play", PillButton::Style::Primary, [this](Ui &ui) {
         if (!hero_item_.url.empty()) s_.router->open_details(ui, provider_, hero_item_);
@@ -316,6 +317,46 @@ void HomeScreen::update(Ui &ui, float dt) {
         std::strftime(buf, sizeof buf, "%H:%M", std::localtime(&t));
         clock_->set_text(buf);
     }
+}
+
+namespace {
+bool holds(const View *ancestor, const View *v) {
+    for (; v != nullptr; v = v->parent()) {
+        if (v == ancestor) return true;
+    }
+    return false;
+}
+
+bool shown_in(const View *v, const View *screen) {
+    for (; v != nullptr && v != screen; v = v->parent()) {
+        if (!v->visible()) return false;
+    }
+    return true;
+}
+}  // namespace
+
+// Up goes to the line of the page above the focused one (hero buttons, Continue watching, the rows),
+// even while that line is scrolled under the top bar: by geometry alone the bar's buttons were nearer,
+// so Up from a card went to the Source button, and Up from there to the row above (which remembers
+// its card), and so on, two presses a row, never reaching the navigation. With no line above, the
+// geometry takes focus to the top bar.
+bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
+    if (e.action == wnk::input::Action::Up && e.phase != wnk::input::Phase::Release) {
+        const View *f = ui.focused();
+        std::vector<View *> lines = {hero_buttons_, state_button_, resume_title_, resume_rail_, because_rail_};
+        for (const auto &r : rows_) lines.push_back(r->rail);
+        for (size_t i = lines.size(); f != nullptr && i-- > 0;) {
+            if (!holds(lines[i], f)) continue;
+            for (size_t j = i; j-- > 0;) {
+                if (!shown_in(lines[j], this)) continue;
+                auto *rail = dynamic_cast<CollectionView *>(lines[j]);
+                if (rail != nullptr ? rail->count() > 0 && rail->focus_index(ui, rail->focused_index()) : ui.focus_within(lines[j]))
+                    return true;
+            }
+            break;
+        }
+    }
+    return Screen::on_action(ui, e);
 }
 
 HomeScreen::Row &HomeScreen::row_for(const std::string &name, bool horizontal) {

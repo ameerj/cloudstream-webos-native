@@ -37,6 +37,7 @@ class HomeScreen : public wnk::ui::Screen {
 
  protected:
     void update(wnk::ui::Ui &ui, float dt) override;
+    bool on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) override;
 
  private:
     struct Row {
@@ -91,6 +92,7 @@ class HomeScreen : public wnk::ui::Screen {
     wnk::ui::Column *hero_ = nullptr;
     wnk::ui::Label *hero_kicker_ = nullptr, *hero_title_ = nullptr, *hero_meta_ = nullptr, *hero_plot_ = nullptr;
     PillButton *hero_play_ = nullptr, *hero_info_ = nullptr;
+    wnk::ui::Row *hero_buttons_ = nullptr;
     runtime::SearchResult hero_item_;
     wnk::ui::Column *state_ = nullptr;
     wnk::ui::Label *state_text_ = nullptr;

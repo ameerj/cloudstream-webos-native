@@ -65,6 +65,9 @@ the comment at the top of each screen names the classes. Known differences:
   and to DB8, neither of which can hold video.
 - Home's source picker lists every provider with a home page; CloudStream also filters by the
   media-type chips and puts pinned providers first.
+- Up on Home goes to the line of the page above (a row at the card it remembers, Clear history, the
+  hero), also while that line is scrolled under the top bar, and to the top bar from the top line;
+  Up from the top bar stays there.
 - Links are ordered with CloudStream's default quality profile; per-profile priorities, hidden
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available). As in the fork, some sources have a
