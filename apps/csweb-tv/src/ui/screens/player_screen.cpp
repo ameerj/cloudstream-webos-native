@@ -246,7 +246,9 @@ void PlayerScreen::look_up_runtime() {
     q.episode = target_.episode;
     WNK_LOGI(kCat, "runtime: none from the plugin, asking TMDB (%s, tmdb %s, imdb %s, year %d)", q.movie ? "movie" : "episode",
              q.ids.tmdb.empty() ? "-" : q.ids.tmdb.c_str(), q.ids.imdb.empty() ? "-" : q.ids.imdb.c_str(), q.year);
+    runtime_pending_ = true;
     s_.expected_runtime->look_up(q, runtime_cancel_.token(), life_.weak(), [this](int64_t ms, const std::string &how) {
+        runtime_pending_ = false;
         if (ms > 0) expected_ms_ = ms;
         sources_dirty_ = true;
         const std::string what = ms > 0 ? "expected " + player::duration_label(ms) : std::string("unknown");
@@ -324,11 +326,13 @@ player::LinkChoice PlayerScreen::link_choice() const {
         states[i].pending = player::probeable(links_[i]) && !p.finished();
         states[i].last_resort = player::is_last_resort(links_[i]);
         states[i].timed_out = p.timed_out;
+        states[i].opened = p.state == player::LinkProbe::State::Done;
     }
     player::ChoiceOptions o;
     o.hide_wrong = settings::hide_wrong_duration_sources(*s_.settings);
     o.check_durations = o.hide_wrong || settings::auto_start_matching_source(*s_.settings);
     o.expected_ms = expected_ms_;
+    o.expected_pending = runtime_pending_;
     return player::LinkChoice(std::move(states), player::sort_links(links_, link_preferences()), o);
 }
 
@@ -355,11 +359,16 @@ void PlayerScreen::pick_start(Ui &ui, const player::LinkChoice &choice) {
         else loading_text_->set_text("Loading links… " + std::to_string(links_.size()) + " found");
         return;
     }
+    start_pick(ui, choice, *pick);
+}
+
+void PlayerScreen::start_pick(Ui &ui, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) {
+    start_wait_until_ms_ = 0;
     started_ = true;
     auto_picked_ = true;
     wrong_switches_ = 0;
-    log_pick("start", choice, *pick);
-    play_link(ui, pick->index);
+    log_pick("start", choice, pick);
+    play_link(ui, pick.index);
 }
 
 void PlayerScreen::log_pick(const char *what, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) const {
@@ -417,13 +426,21 @@ void PlayerScreen::check_sources(Ui &ui) {
     update_skip();
 
     // GeneratorPlayer.autoSkipLoadingIfVerified: a link's video could be read and has the right
-    // length, so the remaining links are not waited for (as if Skip loading had been pressed).
-    if (!started_ && loading_ && start_wait_until_ms_ == 0 && settings::auto_start_matching_source(*s_.settings) &&
-        choice.auto_start_ready()) {
-        WNK_LOGI(kCat, "auto start: a link is %s long as expected, not waiting for the other links (%zu found)",
-                 player::duration_label(choice.reference_ms()).c_str(), links_.size());
-        start_best(ui);
-        return;
+    // length (or, with no length to compare with, could be read at all), so neither the remaining
+    // links nor the lengths of better ranked ones are waited for (as if Skip loading had been pressed
+    // on it). Also ends a wait for lengths that Skip loading or the end of loading began.
+    if (!started_ && settings::auto_start_matching_source(*s_.settings)) {
+        if (const auto pick = choice.auto_start_pick()) {
+            if (pick->why == player::LinkChoice::Why::Fits) {
+                WNK_LOGI(kCat, "auto start: link %zu is %s long as expected, not waiting for the other links (%zu found)",
+                         pick->index, player::duration_label(choice.reference_ms()).c_str(), links_.size());
+            } else {
+                WNK_LOGI(kCat, "auto start: link %zu could be read and there is no runtime to check it against, "
+                         "not waiting for the other links (%zu found)", pick->index, links_.size());
+            }
+            start_pick(ui, choice, *pick);
+            return;
+        }
     }
     // A link's length could not be read in time (a slow server) and nothing else is being measured:
     // its length is unknown, and the remaining links (minutes, for some plugins) are not waited for.

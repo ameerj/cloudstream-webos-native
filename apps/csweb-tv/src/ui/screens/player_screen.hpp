@@ -4,7 +4,8 @@
 //   - it asks the provider for the links of what was chosen (loadLinks) and shows them arriving,
 //     with "Skip loading (n)" once one is usable;
 //   - when loading ends (or the viewer skips, or a link reaches AUTO_SKIP_PRIORITY, or a link of the
-//     right length is found) it plays the best link (player/link_priority.hpp, player/link_choice);
+//     right length is found, or with no length known one that can be read) it plays the best link
+//     (player/link_priority.hpp, player/link_choice);
 //   - a link that fails is marked and the next one is tried (nextMirror); none left: "No links found";
 //   - each link's length and picture size are read as links arrive (player/link_probe, the fork's
 //     LinkDurationProber) and shown in Sources; once one is as long as expected (the plugin's or
@@ -75,6 +76,7 @@ class PlayerScreen : public wnk::ui::Screen {
     // What is known about the links, for choosing one (player/link_choice).
     player::LinkChoice link_choice() const;
     void pick_start(wnk::ui::Ui &ui, const player::LinkChoice &choice);
+    void start_pick(wnk::ui::Ui &ui, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick);
     // "start: link 3 … (its length fits; …)", with the better ranked links passed over and why.
     void log_pick(const char *what, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) const;
     void update_skip();  // "Skip loading (n)"
@@ -140,6 +142,7 @@ class PlayerScreen : public wnk::ui::Screen {
     player::LinkProbes probes_;  // each link's length and picture, by index into links_
     int64_t expected_ms_ = 0;    // the plugin's or TMDB's runtime, 0 unknown
     bool runtime_asked_ = false;
+    bool runtime_pending_ = false;  // TMDB has not answered yet (auto start waits for it before starting unchecked)
     wnk::async::CancellationSource runtime_cancel_;
     bool auto_picked_ = false;       // the player chose the playing link itself (not the viewer)
     int wrong_switches_ = 0;         // switches away from a link of another length, this episode

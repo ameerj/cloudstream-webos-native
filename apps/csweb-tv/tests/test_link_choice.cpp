@@ -95,6 +95,32 @@ TEST("playback may start early once a usable link is known to fit") {
     CHECK(LinkChoice({known(45), known(22), known(21)}, {0, 1, 2}, ChoiceOptions{}).auto_start_ready());
 }
 
+TEST("auto start takes the first seemingly valid link without waiting for better ranked ones") {
+    // A runtime to check against: the best ranked link that fits, though a better ranked one is still
+    // being measured; never a last resort.
+    auto fit = LinkChoice({unknown(true), known(45), known(22), known(23)}, {0, 1, 2, 3}, expecting(22)).auto_start_pick();
+    CHECK_EQ(fit.value().index, size_t(2));
+    CHECK(fit->why == LinkChoice::Why::Fits);
+    CHECK(!LinkChoice({castle(22), unknown(true)}, {0, 1}, expecting(22)).auto_start_pick());
+    CHECK(!LinkChoice({known(45), unknown(true)}, {0, 1}, expecting(22)).auto_start_pick());
+    // No runtime from the plugin or TMDB and no majority: the first link whose video could be read.
+    LinkState live = unknown();
+    live.opened = true;  // read, without a length
+    auto open = LinkChoice({unknown(true), failed(22), known(45)}, {0, 1, 2}, ChoiceOptions{}).auto_start_pick();
+    CHECK_EQ(open.value().index, size_t(2));
+    CHECK(open->why == LinkChoice::Why::Opened);
+    CHECK_EQ(LinkChoice({unknown(true), live}, {0, 1}, ChoiceOptions{}).auto_start_pick().value().index, size_t(1));
+    // Not before TMDB has answered, not a link whose probe failed, not a last resort.
+    ChoiceOptions asking;
+    asking.expected_pending = true;
+    CHECK(!LinkChoice({known(45)}, {0}, asking).auto_start_pick());
+    CHECK(!LinkChoice({unknown(), unknown(true)}, {0, 1}, ChoiceOptions{}).auto_start_pick());
+    CHECK(!LinkChoice({castle(45), unknown(true)}, {0, 1}, ChoiceOptions{}).auto_start_pick());
+    // Once the sources agree on a length, that decides as a runtime would.
+    CHECK_EQ(LinkChoice({known(45), known(22), known(21)}, {0, 1, 2}, ChoiceOptions{}).auto_start_pick().value().index,
+             size_t(1));
+}
+
 TEST("the first pick waits for the lengths of the links ranked above the first that fits") {
     LinkChoice c({unknown(true), unknown(false), unknown(true), known(22), unknown(true)}, {0, 1, 2, 3, 4}, expecting(22));
     CHECK(c.worth_waiting_for() == (std::vector<size_t>{0, 2}));
