@@ -14,6 +14,8 @@
 
 #include "wnk/log.hpp"
 
+#include <functional>
+#include <utility>
 
 namespace csweb::ui {
 
@@ -121,6 +123,20 @@ DetailsScreen::~DetailsScreen() {
 void DetailsScreen::on_show(Ui &ui) {
     Screen::on_show(ui);
     if (!loaded_ && request_ == 0) load(ui);
+    // Back from the player: focus by name, since the view focused when it opened may be gone or was
+    // never focused (Continue watching plays the episode before anything here had focus, and coming
+    // back focus fell on whatever came first, the last cast member on the LG B6).
+    const std::string name = std::exchange(back_focus_, std::string());
+    if (name.empty()) return;
+    View *target = nullptr;
+    std::function<void(View &)> find = [&](View &v) {
+        if (target != nullptr || !v.visible()) return;
+        if (v.name == name && v.focusable()) target = &v;
+        for (const auto &c : v.children()) find(*c);
+    };
+    find(*this);
+    if (target == nullptr) target = resume_->visible() ? resume_ : play_->visible() ? play_ : nullptr;
+    if (target != nullptr && ui.focus(target)) ui.snap_focus_ring();
 }
 
 void DetailsScreen::load(Ui &) {
@@ -261,6 +277,7 @@ void DetailsScreen::show(Ui &ui) {
         if (resume_->visible()) {
             ui.focus(resume_);
             play_resume(ui);
+            back_focus_ = resume_->name;  // nothing here had focus yet: Resume, at the top of the page
             return;
         }
     }
@@ -349,6 +366,8 @@ void DetailsScreen::play(Ui &ui, const runtime::Episode *ep) {
         ui.toast("Nothing to play for this item.");
         return;
     }
+    const View *f = ui.focused();
+    back_focus_ = f != nullptr && is_ancestor_of(f) && !f->name.empty() ? f->name : resume_->name;
     s_.router->open_sources(ui, t);
 }
 

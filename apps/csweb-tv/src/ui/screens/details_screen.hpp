@@ -54,6 +54,9 @@ class DetailsScreen : public wnk::ui::Screen {
     runtime::RuntimeClient::RequestId request_ = 0;
     bool loaded_ = false;
     bool resume_on_load_ = false;
+    // The player was opened from here: the name of the view to focus coming back (the one OK was
+    // pressed on, else Resume), as the fork's FocusRestorer does.
+    std::string back_focus_;
     std::vector<std::pair<class EpisodeRow *, std::string>> rows_;  // shown rows and their episode data
 
     Backdrop *backdrop_ = nullptr;
