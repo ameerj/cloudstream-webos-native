@@ -51,6 +51,7 @@ struct EpisodeRef {
     std::string data;       // loadLinks data
     std::string name;       // "S1 · E3 Title" as shown
     int season = 0, episode = 0;
+    int run_time = 0;       // the plugin's Episode.runTime (minutes) for the player; not stored
 };
 
 struct Resume {

@@ -337,10 +337,13 @@ void DetailsScreen::play(Ui &ui, const runtime::Episode *ep) {
         t.data = ep->data;
         t.season = ep->season;
         t.episode = ep->episode;
+        t.runtime_min = ep->run_time;
         t.subtitle = (ep->season > 0 ? "S" + std::to_string(ep->season) + " · " : std::string()) + "E" +
                      std::to_string(ep->episode) + (present(ep->name) ? " " + ep->name : std::string());
     } else {
         t.data = details_.data_url;
+        t.movie = true;
+        t.runtime_min = details_.duration;
     }
     if (t.data.empty()) {
         ui.toast("Nothing to play for this item.");
@@ -363,7 +366,7 @@ library::Show DetailsScreen::show_info() const {
 library::EpisodeRef DetailsScreen::episode_ref(const runtime::Episode &ep) {
     std::string name = (ep.season > 0 ? "S" + std::to_string(ep.season) + " · " : std::string()) + "E" +
                        std::to_string(ep.episode) + (present(ep.name) ? " " + ep.name : std::string());
-    return {ep.data, name, ep.season, ep.episode};
+    return {ep.data, name, ep.season, ep.episode, ep.run_time};
 }
 
 void DetailsScreen::refresh_library() {

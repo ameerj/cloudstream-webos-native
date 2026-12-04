@@ -35,6 +35,8 @@ struct PlayTarget {
     std::string poster_url;
     std::string details_url;  // the LoadResponse url, the key for resume and history
     int season = 0, episode = 0;
+    bool movie = false;    // no episode: a movie's (or other single item's) dataUrl
+    int runtime_min = 0;   // the plugin's runtime: the episode's runTime or the movie's duration (0 unknown)
 };
 
 class Router {

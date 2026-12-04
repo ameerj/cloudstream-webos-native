@@ -78,6 +78,8 @@ class PlayerScreen : public wnk::ui::Screen {
     // Link lengths (player/link_probe): the best links not probed yet start probing, a few at a time.
     void schedule_probes();
     void probe_done(size_t index, player::LinkProbe probe);
+    // How long this episode or movie should be: the plugin's runtime, else TMDB's (player/expected_runtime).
+    void look_up_runtime();
     void poll_torrent(wnk::ui::Ui &ui);  // the torrent's seeds, peers and speed on the control bar
     void next_mirror(wnk::ui::Ui &ui);
     void no_links(const std::string &why, bool link_hints = true);
@@ -105,6 +107,9 @@ class PlayerScreen : public wnk::ui::Screen {
     std::vector<runtime::Subtitle> subtitles_;
     std::set<size_t> errored_;
     player::LinkProbes probes_;  // each link's length and picture, by index into links_
+    int64_t expected_ms_ = 0;    // the plugin's or TMDB's runtime, 0 unknown
+    bool runtime_asked_ = false;
+    wnk::async::CancellationSource runtime_cancel_;
     runtime::RuntimeClient::RequestId request_ = 0;
     bool loading_ = true;
     bool started_ = false;   // a link was chosen (GeneratorPlayer.isPlayerActive)

@@ -2,7 +2,7 @@
 //
 // TheMovieDB's API as CloudStream calls it (ui/search/SearchSuggestionApi.kt): the host and
 // CloudStream's public key, in one place for everything that asks TMDB (search suggestions, the
-// release years of poster cards).
+// release years of poster cards, the runtime sources should have: player/expected_runtime).
 #pragma once
 
 namespace csweb::search {

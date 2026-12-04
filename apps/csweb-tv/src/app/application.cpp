@@ -3,6 +3,7 @@
 
 #include "app/deep_link.hpp"
 #include "core/core_dumps.hpp"
+#include "player/expected_runtime.hpp"
 #include "player/link_priority.hpp"
 #include "player/link_probe.hpp"
 #include "runtime/network_settings.hpp"
@@ -134,6 +135,10 @@ void Application::on_start(wnk::app::Context &ctx) {
     }
     prober_ = std::make_unique<player::LinkProber>(ctx.dispatcher());
     services_.prober = prober_.get();
+    if (http_) {
+        expected_runtime_ = std::make_unique<player::ExpectedRuntimeLookup>(*http_);
+        services_.expected_runtime = expected_runtime_.get();
+    }
 
     plugins::PluginManager::Deps deps;
     deps.http = ctx.http();
