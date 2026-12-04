@@ -2,6 +2,7 @@
 #include "runtime/runtime_types.hpp"
 
 #include <cctype>
+#include <cstdlib>
 
 namespace csweb::runtime {
 
@@ -253,6 +254,14 @@ std::string quality_label(int quality) {
     if (quality == 400) return {};
     if (quality == 2160) return "4K";
     return std::to_string(quality) + "p";
+}
+
+std::string score_label(const std::string &score) {
+    if (score.empty() || score == "null") return {};
+    char *end = nullptr;
+    const double v = std::strtod(score.c_str(), &end);
+    if (end != score.c_str() && v < 0.1) return {};
+    return "\xE2\x98\x85 " + score;
 }
 
 }  // namespace csweb::runtime

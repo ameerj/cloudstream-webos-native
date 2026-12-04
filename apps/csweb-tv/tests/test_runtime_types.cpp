@@ -95,3 +95,12 @@ TEST("links_and_quality") {
     CHECK_EQ(e.episode, 4);
     CHECK_EQ(e.dub, std::string("DUBBED"));
 }
+
+TEST("scores below 0.1 are not shown, as CloudStream's toStringNull(0.1)") {
+    CHECK_EQ(score_label("7.5"), std::string("\xE2\x98\x85 7.5"));
+    CHECK_EQ(score_label("0.1"), std::string("\xE2\x98\x85 0.1"));
+    CHECK_EQ(score_label("0"), std::string());  // CineStream's episodes: "★ 0" on every row
+    CHECK_EQ(score_label("0.0"), std::string());
+    CHECK_EQ(score_label("null"), std::string());
+    CHECK_EQ(score_label(""), std::string());
+}

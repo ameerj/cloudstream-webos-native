@@ -216,7 +216,7 @@ void DetailsScreen::show(Ui &ui) {
     add(d.type);
     if (d.year > 0) add(std::to_string(d.year));
     if (d.duration > 0) add(std::to_string(d.duration) + " min");
-    if (present(d.score)) add("★ " + d.score);
+    add(runtime::score_label(d.score));
     add(d.content_rating);
     add(d.show_status);
     if (d.coming_soon) add("Coming soon");

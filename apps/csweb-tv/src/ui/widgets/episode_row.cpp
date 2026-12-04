@@ -21,7 +21,7 @@ EpisodeRow::EpisodeRow(const runtime::Episode &ep, std::string fallback_image, C
     std::string meta;
     if (ep.season > 0) meta += "Season " + std::to_string(ep.season);
     if (ep.run_time > 0) meta += std::string(meta.empty() ? "" : "  ·  ") + std::to_string(ep.run_time) + " min";
-    if (!ep.score.empty() && ep.score != "null") meta += std::string(meta.empty() ? "" : "  ·  ") + "★ " + ep.score;
+    if (const std::string score = runtime::score_label(ep.score); !score.empty()) meta += std::string(meta.empty() ? "" : "  ·  ") + score;
     if (!ep.dub.empty()) meta += std::string(meta.empty() ? "" : "  ·  ") + ep.dub;
     meta_ = &add<Label>(meta, TextRole::Small);
     meta_->set_muted(true);

@@ -637,7 +637,7 @@ void HomeScreen::show_hero(const runtime::Details &d) {
     add(d.type);
     if (d.year > 0) add(std::to_string(d.year));
     if (d.duration > 0) add(std::to_string(d.duration) + " min");
-    if (!d.score.empty() && d.score != "null") add("★ " + d.score);
+    add(runtime::score_label(d.score));
     if (!d.content_rating.empty() && d.content_rating != "null") add(d.content_rating);
     hero_meta_->set_text(meta);
     hero_plot_->set_text(d.plot == "null" ? std::string() : d.plot);
