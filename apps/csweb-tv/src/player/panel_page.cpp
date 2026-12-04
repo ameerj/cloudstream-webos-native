@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "player/panel_page.hpp"
+
+#include "player/link_priority.hpp"
+
+#include <algorithm>
+
+namespace csweb::player {
+
+namespace {
+
+const char *const kDot = "  \xC2\xB7  ";  // "  ·  "
+
+void add(std::string &out, const std::string &part) {
+    if (part.empty()) return;
+    if (!out.empty()) out += kDot;
+    out += part;
+}
+
+PanelChip::Tone quality_tone(const std::string &q) {
+    if (q == "4K") return PanelChip::Tone::Uhd;
+    if (q == "1440p" || q == "1080p") return PanelChip::Tone::FullHd;
+    if (q == "720p") return PanelChip::Tone::Hd;
+    return PanelChip::Tone::Plain;
+}
+
+const LinkProbe &probe_of(const SourcesInput &in, size_t i) {
+    static const LinkProbe none;
+    return i < in.probes.size() ? in.probes[i] : none;
+}
+
+PanelRow source_row(const SourcesInput &in, const LinkChoice &choice, size_t i, bool apart) {
+    const runtime::Link &l = in.links[i];
+    const LinkProbe &probe = probe_of(in, i);
+    PanelRow row;
+    row.key = source_key(i);
+    row.title = l.name.empty() ? l.source : l.name;
+    if (row.title.empty()) row.title = "Source " + std::to_string(i + 1);
+
+    const std::string q = source_quality(l, probe);
+    if (!q.empty()) row.chips.push_back({q, quality_tone(q)});
+    // How long the video is: another episode, a movie or a trailer gives itself away.
+    if (playable(l) && (probeable(l) || probe.duration_ms > 0)) {
+        const std::string d = probe_summary(probe);
+        if (probe.duration_ms > 0) {
+            const auto tone = choice.fits(i) ? PanelChip::Tone::Fits : choice.differs(i) ? PanelChip::Tone::Differs
+                                                                                         : PanelChip::Tone::Plain;
+            row.chips.push_back({d, tone});
+        } else if (!probe.finished() || d == "live") {
+            row.chips.push_back({d, PanelChip::Tone::Muted});
+        }
+    }
+    if (is_dolby_vision(l)) row.chips.push_back({"DV", PanelChip::Tone::DolbyVision});
+    else if (is_hdr(l)) row.chips.push_back({"HDR", PanelChip::Tone::Hdr});
+    if (is_dolby_atmos(l)) row.chips.push_back({"Atmos", PanelChip::Tone::Atmos});
+
+    if (!playable(l)) {
+        row.detail = "Not supported (" + unsupported_reason(l) + ")";
+        row.tone = PanelRow::Tone::Muted;
+        row.dimmed = true;
+    } else if (in.failed.count(i)) {
+        row.detail = "Failed";
+        row.tone = PanelRow::Tone::Bad;
+        row.mark = PanelRow::Mark::Warning;
+    } else if (i == in.current && !in.started) {
+        row.detail = "Starting\xE2\x80\xA6";
+        row.busy = true;
+    } else if (i == in.current) {
+        row.detail = "Playing now";
+        row.tone = PanelRow::Tone::Good;
+        row.mark = PanelRow::Mark::Playing;
+    } else if (apart) {
+        row.detail = duration_label(probe.duration_ms) + " long, expected " + duration_label(choice.reference_ms());
+        row.tone = PanelRow::Tone::Bad;
+        row.mark = PanelRow::Mark::Warning;
+    }
+    row.dimmed = row.dimmed || (apart && i != in.current);
+    return row;
+}
+
+}  // namespace
+
+bool operator==(const PanelChip &a, const PanelChip &b) { return a.text == b.text && a.tone == b.tone; }
+
+bool operator==(const PanelRow &a, const PanelRow &b) {
+    return a.kind == b.kind && a.key == b.key && a.title == b.title && a.detail == b.detail && a.tone == b.tone &&
+           a.chips == b.chips && a.mark == b.mark && a.busy == b.busy && a.dimmed == b.dimmed;
+}
+
+bool operator==(const PanelPage &a, const PanelPage &b) {
+    return a.context == b.context && a.rows == b.rows && a.focus == b.focus;
+}
+
+std::string source_key(size_t index) { return "source." + std::to_string(index); }
+
+size_t source_index(const std::string &key) {
+    const std::string prefix = "source.";
+    if (key.rfind(prefix, 0) != 0 || key.size() == prefix.size()) return SIZE_MAX;
+    const std::string n = key.substr(prefix.size());
+    if (!std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; }) || n.size() > 9) return SIZE_MAX;
+    return static_cast<size_t>(std::stoul(n));
+}
+
+std::string source_quality(const runtime::Link &link, const LinkProbe &probe) {
+    const std::string probed = resolution_label(probe.width, probe.height);
+    return probed.empty() ? detect_quality_info(link).resolution : probed;
+}
+
+PanelPage sources_page(const SourcesInput &in, const LinkChoice &choice) {
+    PanelPage page;
+    // Links of another length stay reachable, after the others (the fork's "Different video"): those
+    // the choice hides, and any that failed while being of another length.
+    const bool hiding = choice.hiding();
+    auto apart = [&](size_t i) { return hiding && choice.differs(i) && playable(in.links[i]); };
+    std::vector<size_t> order = in.order;
+    for (size_t i = 0; i < in.links.size(); i++) {
+        if (std::find(order.begin(), order.end(), i) == order.end()) order.push_back(i);
+    }
+    std::vector<size_t> different, unplayable;
+    for (size_t i : order) {
+        if (i >= in.links.size()) continue;
+        if (apart(i)) {
+            different.push_back(i);
+            continue;
+        }
+        // Sources that cannot play here come last: they are listed so the viewer knows why.
+        if (!playable(in.links[i])) {
+            unplayable.push_back(i);
+            continue;
+        }
+        page.rows.push_back(source_row(in, choice, i, false));
+    }
+    for (size_t i : unplayable) page.rows.push_back(source_row(in, choice, i, false));
+    if (!different.empty()) {
+        PanelRow header;
+        header.kind = PanelRow::Kind::Header;
+        header.key = "different";
+        header.title = "Different video";
+        add(header.title, "expected " + duration_label(choice.reference_ms()));
+        page.rows.push_back(header);
+        for (size_t i : different) page.rows.push_back(source_row(in, choice, i, true));
+    }
+    if (page.rows.empty()) {
+        PanelRow none;
+        none.kind = PanelRow::Kind::Info;
+        none.key = "source.none";
+        none.title = in.loading ? "Looking for sources\xE2\x80\xA6" : "No sources found";
+        none.tone = PanelRow::Tone::Muted;
+        page.rows.push_back(none);
+    }
+
+    const int64_t ref = choice.reference_ms();
+    std::string runtime;
+    if (ref > 0) {
+        runtime = "Expected length " + duration_label(ref);
+        if (in.expected_ms > 0 && ref != in.expected_ms) runtime += " (most sources; listed as " + duration_label(in.expected_ms) + ")";
+    } else if (in.expected_ms > 0) {
+        runtime = "Expected length " + duration_label(in.expected_ms);
+    }
+    add(page.context, runtime);
+    if (!in.links.empty()) add(page.context, std::to_string(in.links.size()) + (in.links.size() == 1 ? " source" : " sources"));
+    if (in.loading) add(page.context, "finding more\xE2\x80\xA6");
+    page.focus = in.current < in.links.size() ? source_key(in.current) : std::string();
+    return page;
+}
+
+}  // namespace csweb::player

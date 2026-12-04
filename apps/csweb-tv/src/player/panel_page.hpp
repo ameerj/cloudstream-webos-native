@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What the player's side panel lists (ui/widgets/player_panel), as the CloudStream fork for Fire TV's
+// SourcePanel does (SourcePanelItem; GeneratorPlayer buildSourcePanel): a line of context under the
+// tabs and the rows of one tab, the current choice marked. Built from what the player knows, with no
+// UI in it, so the panel only draws it and the player only says what changed.
+//
+// Sources: every link, best first, with its picture size (the probe's, else the link's quality), its
+// length (green when it fits the reference, orange when not) and DV/HDR/Atmos, and whether it is
+// starting, playing, failed or cannot play. Links of another length (player/link_choice hidden) are
+// listed apart under "Different video", with the length expected in its header, still playable.
+#pragma once
+
+#include "player/link_choice.hpp"
+#include "player/link_probe.hpp"
+#include "runtime/runtime_types.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace csweb::player {
+
+// A small label beside a row's name: a picture size, a length, DV, HDR, Atmos.
+struct PanelChip {
+    enum class Tone : uint8_t { Plain, Muted, Uhd, FullHd, Hd, Fits, Differs, DolbyVision, Hdr, Atmos };
+    std::string text;
+    Tone tone = Tone::Plain;
+};
+
+struct PanelRow {
+    // Choice: OK applies it. Header: a section title, not focusable. Info: focusable, does nothing (an
+    // empty list keeps a row to stand on). Action: OK opens something more (Sync).
+    enum class Kind : uint8_t { Choice, Header, Info, Action };
+    enum class Mark : uint8_t { None, Check, Playing, Warning };
+    enum class Tone : uint8_t { Normal, Good, Bad, Muted };  // of the detail line
+    Kind kind = Kind::Choice;
+    std::string key;     // stable across updates: "source.3", "quality.auto", "audio.1", "speed.1.25x"
+    std::string title;
+    std::string detail;  // the second line ("Playing now", "45m long, expected 22m"), may be empty
+    Tone tone = Tone::Normal;
+    std::vector<PanelChip> chips;
+    Mark mark = Mark::None;
+    bool busy = false;    // something is under way (the link is starting)
+    bool dimmed = false;  // listed apart (Different video, cannot play)
+};
+
+struct PanelPage {
+    std::string context;         // under the tabs: "Expected length 22m · 8 sources · finding more…"
+    std::vector<PanelRow> rows;
+    std::string focus;           // the row to start on: the current choice ("" the first row)
+};
+
+bool operator==(const PanelChip &a, const PanelChip &b);
+bool operator==(const PanelRow &a, const PanelRow &b);
+bool operator==(const PanelPage &a, const PanelPage &b);
+inline bool operator!=(const PanelPage &a, const PanelPage &b) { return !(a == b); }
+
+// ---- Sources --------------------------------------------------------------------------------------
+
+struct SourcesInput {
+    std::vector<runtime::Link> links;
+    std::vector<LinkProbe> probes;  // by link index (missing ones: not probed yet)
+    std::vector<size_t> order;      // link indices, best first (sort_links)
+    std::set<size_t> failed;
+    size_t current = SIZE_MAX;      // the link chosen to play
+    bool started = false;           // it has shown its first frame
+    bool loading = false;           // more links may still arrive
+    int64_t expected_ms = 0;        // the plugin's or TMDB's runtime, 0 unknown
+};
+// `choice` is the player's LinkChoice for these links (reference length, which links are hidden).
+PanelPage sources_page(const SourcesInput &in, const LinkChoice &choice);
+// The key of link `index`'s row, and back (SIZE_MAX for another key).
+std::string source_key(size_t index);
+size_t source_index(const std::string &key);
+// A link's picture size for a chip: the probed size, else the link's stated quality, else what its
+// name says ("4K", "1080p"...); "" when nothing is known.
+std::string source_quality(const runtime::Link &link, const LinkProbe &probe);
+
+}  // namespace csweb::player

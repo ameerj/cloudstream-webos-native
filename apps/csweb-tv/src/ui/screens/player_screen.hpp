@@ -10,8 +10,10 @@
 //     LinkDurationProber) and shown in Sources; once one is as long as expected (the plugin's or
 //     TMDB's runtime, or what most sources agree on), links of another length are not played by
 //     themselves and are listed under "Different video" (player/link_choice);
-//   - Sources, Subtitles (the plugin's subtitle files and the stream's own tracks) and Audio are
-//     chosen from the controls;
+//   - Sources are chosen in a panel over the video, which plays on (ui/widgets/player_panel, the
+//     fork's SourcePanel; Red opens it), and update there as links arrive and lengths are read;
+//     Subtitles (the plugin's subtitle files and the stream's own tracks) and Audio are chosen from
+//     the controls;
 //   - it starts where the viewer stopped (getPos), saves the position as it plays
 //     (setViewPosAndResume), and plays the next episode when one ends (autoplay_next_key);
 //   - subtitles in the chosen language turn on by themselves (autoSelectSubtitles), can be delayed
@@ -28,6 +30,7 @@
 #include "player/subtitle_file.hpp"
 #include "settings/proxy_rules.hpp"
 #include "runtime/runtime_types.hpp"
+#include "ui/widgets/player_panel.hpp"
 #include "ui/widgets/quality_badge.hpp"
 
 #include "wnk/app/wake_lock.hpp"
@@ -101,7 +104,14 @@ class PlayerScreen : public wnk::ui::Screen {
     void no_links(const std::string &why, bool link_hints = true);
     void stop_playback();
     void show_controls();
-    void open_sources(wnk::ui::Ui &ui);
+    // The side panel over the video (ui/widgets/player_panel): opens on `tab`, closes again (focus back
+    // on the button it was opened from; `show_bar`: the control bar comes back with it).
+    void open_panel(wnk::ui::Ui &ui, PlayerPanel::Tab tab);
+    void close_panel(wnk::ui::Ui &ui, bool show_bar);
+    player::PanelPage panel_page(PlayerPanel::Tab tab) const;
+    void panel_choice(wnk::ui::Ui &ui, const std::string &key);
+    // The viewer picked link `index`: it plays from where the playing one was.
+    void choose_source(wnk::ui::Ui &ui, size_t index);
     void open_subtitles(wnk::ui::Ui &ui);
     void open_audio(wnk::ui::Ui &ui);
     void open_speed(wnk::ui::Ui &ui);
@@ -139,6 +149,8 @@ class PlayerScreen : public wnk::ui::Screen {
     std::set<size_t> logged_hidden_;
     double link_opened_ms_ = 0;      // the playing link was opened then (0: not watched)
     bool link_started_ = false;      // it has played (its position moved on)
+    double first_frame_ms_ = 0;      // it started playing then (0: not yet)
+    int64_t switch_at_us_ = wnk::media::kNoTime;  // the viewer switched source: the next one starts here
     int64_t link_progress_from_us_ = wnk::media::kNoTime;
     runtime::RuntimeClient::RequestId request_ = 0;
     bool loading_ = true;
@@ -189,6 +201,9 @@ class PlayerScreen : public wnk::ui::Screen {
     double last_input_ms_ = 0;
     bool was_playing_ = false;               // the previous frame's state was Playing
     wnk::ui::Row *buttons_row_ = nullptr;     // the bar's bottom row: Down there hides the bar
+    // The side panel, and the bar button focus goes back to when it closes.
+    PlayerPanel *panel_ = nullptr;
+    wnk::ui::View *panel_return_ = nullptr;
 
     // Starter HUD (shown at video start and with controls)
     wnk::ui::Row *starter_hud_ = nullptr;
