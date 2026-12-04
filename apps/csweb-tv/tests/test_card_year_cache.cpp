@@ -37,3 +37,38 @@ TEST("beyond the cap the oldest years go first") {
     CHECK_EQ(*c.year("k1"), 2000);
     CHECK_EQ(*c.year("new"), 2024);
 }
+
+TEST("what is stored comes back, oldest first, without failures that may be retried") {
+    CardYearCache c;
+    c.put("tmdb:movie:603", 1999);
+    c.put("kitsu:210", 0);
+    c.failed("imdb:tt1", 1000);
+    c.failed("imdb:tt2", 1000 + CardYearCache::kRetryFailedMs);
+    const auto j = c.to_json(1000 + CardYearCache::kRetryFailedMs + 1);
+    CHECK_EQ(j["years"].dump(), std::string(R"([["tmdb:movie:603",1999],["kitsu:210",0]])"));
+    CHECK_EQ(j["failed"].dump(), std::string(R"([["imdb:tt2",601000]])"));
+
+    CardYearCache later;
+    later.merge(j);
+    CHECK_EQ(*later.year("tmdb:movie:603"), 1999);
+    CHECK_EQ(*later.year("kitsu:210"), 0);
+    CHECK(later.failed_recently("imdb:tt2", 601001));
+    CHECK(!later.failed_recently("imdb:tt1", 601001));
+}
+
+TEST("what this launch learnt wins over the store, which counts as older") {
+    CardYearCache c;
+    c.put("a", 2001);
+    c.failed("b", 5000);
+    c.merge(nlohmann::json::parse(R"({"years":[["a",1990],["b",2002],["old",1980],["bad",null],[1,2]],
+                                      "failed":[["a",5000],["c",7000]]})"));
+    CHECK_EQ(*c.year("a"), 2001);
+    CHECK_EQ(*c.year("b"), 2002);  // an answer stored by another launch beats a failure here
+    CHECK(!c.failed_recently("b", 5001));
+    CHECK(!c.failed_recently("a", 5001));
+    CHECK(c.failed_recently("c", 7001));
+    CHECK(!c.year("bad").has_value());
+    CHECK_EQ(c.to_json(0)["years"].dump(), std::string(R"([["b",2002],["old",1980],["a",2001]])"));
+    c.merge(nlohmann::json::parse("[]"));  // not a cache: ignored
+    CHECK_EQ(c.size(), size_t(3));
+}

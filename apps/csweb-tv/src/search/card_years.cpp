@@ -4,6 +4,7 @@
 #include "search/card_year_lookup.hpp"
 
 #include "wnk/log.hpp"
+#include "wnk/storage/blob.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -13,6 +14,8 @@ namespace csweb::search {
 namespace {
 constexpr const char *kCat = "csweb";
 constexpr size_t kMaxKeys = 2000;  // remembered card urls (CardYearLookup's keysByUrl)
+constexpr const char *kBlob = "card-years";
+constexpr size_t kMaxBytes = 1u << 20;  // 5000 years are about 150 KB
 
 int64_t wall_ms() {
     using namespace std::chrono;
@@ -52,9 +55,57 @@ void CardYears::Watch::reset() {
 
 // ---- CardYears -------------------------------------------------------------------------------------
 
-CardYears::CardYears(wnk::net::HttpClient *http) : http_(http) {}
+CardYears::CardYears(Deps deps) : deps_(deps) { load(); }
 
 CardYears::~CardYears() { cancel_.cancel(); }
+
+void CardYears::load() {
+    if (deps_.kv == nullptr || deps_.pool == nullptr || deps_.main == nullptr) {
+        loaded_ = true;
+        return;
+    }
+    auto *kv = deps_.kv;
+    auto w = writer_;
+    const bool queued = wnk::async::run_then_post<std::string>(
+        *deps_.pool, *deps_.main, life_.weak(), {},
+        [kv, w](const wnk::async::CancellationToken &) {
+            std::lock_guard<std::mutex> lock(w->mu);
+            std::string data;
+            wnk::storage::BlobStore(*kv, kMaxBytes).get(kBlob, &data);
+            return data;
+        },
+        [this](std::string data) { loaded(data); });
+    if (!queued) loaded_ = true;
+}
+
+void CardYears::loaded(const std::string &stored) {
+    const size_t learnt = cache_.size();
+    if (!stored.empty()) cache_.merge(nlohmann::json::parse(stored, nullptr, false));
+    loaded_ = true;
+    WNK_LOGI(kCat, "years: %zu stored", cache_.size() - learnt);
+    // Cards shown while the store was read: those it knows get their year now, the others are asked.
+    std::set<std::string> keys;
+    for (const auto &kv : by_key_) keys.insert(kv.first);
+    for (const std::string &k : keys) deliver(k);
+    pump();
+}
+
+void CardYears::save() {
+    if (!dirty_ || deps_.kv == nullptr || deps_.pool == nullptr) return;
+    dirty_ = false;
+    auto *kv = deps_.kv;
+    const std::string data = cache_.to_json(wall_ms()).dump();
+    const uint64_t seq = ++seq_;
+    auto w = writer_;
+    deps_.pool->submit([kv, data, seq, w](const wnk::async::CancellationToken &) {
+        std::lock_guard<std::mutex> lock(w->mu);
+        if (seq <= w->written) return;
+        w->written = seq;
+        if (wnk::storage::BlobStore(*kv, kMaxBytes).put(kBlob, data) != wnk::storage::Status::Ok) {
+            WNK_LOGW(kCat, "years: not saved (%zu bytes)", data.size());
+        }
+    });
+}
 
 const std::string &CardYears::key_for(const std::string &provider, const std::string &url) {
     // The url patterns run once per card url, not every time a card is created.
@@ -103,7 +154,7 @@ bool CardYears::any_shown(const std::string &key) const {
 }
 
 void CardYears::request(const std::string &key) {
-    if (http_ == nullptr || running_.count(key) != 0 || cache_.failed_recently(key, wall_ms())) return;
+    if (deps_.http == nullptr || running_.count(key) != 0 || cache_.failed_recently(key, wall_ms())) return;
     auto it = std::find(pending_.begin(), pending_.end(), key);
     if (it != pending_.end()) pending_.erase(it);
     pending_.push_back(key);  // shown again: the newest
@@ -111,6 +162,7 @@ void CardYears::request(const std::string &key) {
 }
 
 void CardYears::pump() {
+    if (!loaded_) return;  // the store may know them
     while (running_.size() < kMaxParallel && !pending_.empty()) {
         // The newest key a card on screen waits for, else the newest (its card was shown last).
         auto pick = std::prev(pending_.end());
@@ -126,10 +178,15 @@ void CardYears::pump() {
             deliver(key);
             continue;
         }
+        if (cache_.failed_recently(key, wall_ms())) continue;  // a failure the store remembered
         if (!look_up(key)) {
             cache_.failed(key, wall_ms());
             ++failed_;
         }
+    }
+    if (running_.empty() && pending_.empty() && dirty_) {
+        WNK_LOGI(kCat, "years: lookups idle, %zu known (%d looked up, %d failed)", cache_.size(), looked_up_, failed_);
+        save();
     }
 }
 
@@ -142,7 +199,7 @@ bool CardYears::look_up(const std::string &key) {
     const auto start = std::chrono::steady_clock::now();
     running_.insert(key);
     // The url carries the TMDB key: only the catalog key is logged.
-    const bool sent = http_->send(req, cancel_.token(), life_.weak(), [this, key, start](wnk::net::HttpResponse res) {
+    const bool sent = deps_.http->send(req, cancel_.token(), life_.weak(), [this, key, start](wnk::net::HttpResponse res) {
         std::optional<int> year;
         if (res.ok()) year = year_from_catalog(key, res.body);
         else if (res.error == wnk::net::NetError::None && res.status == 404) year = 0;  // not in the catalog
@@ -157,6 +214,7 @@ bool CardYears::look_up(const std::string &key) {
 
 void CardYears::finish(const std::string &key, std::optional<int> year) {
     running_.erase(key);
+    dirty_ = true;
     if (year) {
         cache_.put(key, *year);
         ++looked_up_;
@@ -164,9 +222,6 @@ void CardYears::finish(const std::string &key, std::optional<int> year) {
     } else {
         cache_.failed(key, wall_ms());
         ++failed_;
-    }
-    if (running_.empty() && pending_.empty()) {
-        WNK_LOGI(kCat, "years: lookups idle, %zu known (%d looked up, %d failed)", cache_.size(), looked_up_, failed_);
     }
     pump();
 }

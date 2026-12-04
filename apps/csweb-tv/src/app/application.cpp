@@ -148,7 +148,12 @@ void Application::on_start(wnk::app::Context &ctx) {
     plugin_data_->restore();
     services_.plugin_data = plugin_data_.get();
 
-    card_years_ = std::make_unique<search::CardYears>(http_.get());
+    search::CardYears::Deps year_deps;
+    year_deps.http = http_.get();
+    year_deps.kv = ctx.store();
+    year_deps.pool = &ctx.pool();
+    year_deps.main = &ctx.dispatcher();
+    card_years_ = std::make_unique<search::CardYears>(year_deps);
     services_.card_years = card_years_.get();
 
     runtime_->on_ready = [this] {

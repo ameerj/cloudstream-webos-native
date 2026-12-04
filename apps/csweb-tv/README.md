@@ -72,7 +72,9 @@ the comment at the top of each screen names the classes. Known differences:
   does (`PosterCard`); upstream CloudStream shows no year on cards. Cards whose plugin gave no year get
   it from the catalog their id belongs to, as the fork's CardYearLookup does (`search::CardYears`):
   TMDB ids from TMDB, IMDb ids from TMDB's find, Kitsu ids from the Kitsu API, Simkl urls from Simkl
-  (CineStream's cards carry these ids); at most 3 lookups at once, cards on screen first.
+  (CineStream's cards carry these ids); at most 3 lookups at once, cards on screen first. What they
+  learn, also that a title has no year, is kept in DB8 (blob "card-years", the newest 5000 titles), so
+  a later launch asks nothing twice; a failed lookup is retried after 10 minutes.
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.
