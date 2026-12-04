@@ -32,6 +32,7 @@ inline constexpr Color kOk = Color::hex(0x7EE7A6FF);
 inline constexpr Color kWarn = Color::hex(0xFFC48AFF);
 inline constexpr Color kStar = Color::hex(0xFFC857FF);
 inline constexpr Color kPlaceholder = Color::hex(0x232836FF);
+inline constexpr Color kBadge = Color::hex(0x0B0D12C8);         // small labels over artwork (a card's year)
 
 // Type scale (logical px at 1920x1080)
 inline constexpr float kHero = 88, kDisplay = 64, kTitle = 48, kHeadline = 32, kBody = 28, kLabel = 26,

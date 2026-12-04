@@ -5,6 +5,7 @@
 #include "ui/theme/theme.hpp"
 #include "ui/widgets/glass_dialog.hpp"
 #include "ui/widgets/pill_button.hpp"
+#include "ui/widgets/poster_card.hpp"
 #include "ui/widgets/top_bar.hpp"
 
 namespace csweb::ui {
@@ -83,7 +84,7 @@ void LibraryScreen::rebuild() {
     empty_->set_visible(shown_.empty());
     grid_->set_items(shown_.size(), [this](Ui &, size_t i) {
         const auto &sh = shown_[i].show;
-        return std::make_unique<Card>(sh.name, sh.poster_url, sh.provider);
+        return std::make_unique<PosterCard>(sh.name, sh.poster_url, sh.year, sh.provider);
     });
 }
 

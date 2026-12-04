@@ -8,6 +8,7 @@
 #include "ui/widgets/episode_row.hpp"
 #include "ui/widgets/glass_dialog.hpp"
 #include "ui/widgets/pill_button.hpp"
+#include "ui/widgets/poster_card.hpp"
 
 #include "wnk/ui/forms.hpp"
 
@@ -248,7 +249,7 @@ void DetailsScreen::show(Ui &ui) {
     more_->set_visible(!d.recommendations.empty());
     more_->set_items(d.recommendations.size(), [this](Ui &, size_t i) {
         const auto &it = details_.recommendations[i];
-        return std::make_unique<Card>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string());
+        return std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
     });
     refresh_library();
     if (resume_on_load_) {

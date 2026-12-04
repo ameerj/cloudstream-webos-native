@@ -5,6 +5,7 @@
 #include "settings/preferences.hpp"
 #include "ui/theme/theme.hpp"
 #include "ui/widgets/pill_button.hpp"
+#include "ui/widgets/poster_card.hpp"
 #include "ui/widgets/top_bar.hpp"
 #include "ui/widgets/type_chips.hpp"
 #include "wnk/log.hpp"
@@ -350,9 +351,7 @@ void SearchScreen::search(Ui &, const std::string &raw) {
                     Group *raw = g.get();
                     g->rail->set_items(raw->items.size(), [raw](Ui &, size_t i) {
                         const auto &it = raw->items[i];
-                        auto card = std::make_unique<Card>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string());
-                        card->image_aspect = 1.5f;
-                        return card;
+                        return std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
                     });
                     g->rail->on_activate = [this, raw](Ui &ui, size_t i) {
                         if (i < raw->items.size()) s_.router->open_details(ui, raw->provider, raw->items[i]);

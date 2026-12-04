@@ -8,6 +8,7 @@
 #include "ui/widgets/art.hpp"
 #include "ui/widgets/glass_dialog.hpp"
 #include "ui/widgets/pill_button.hpp"
+#include "ui/widgets/poster_card.hpp"
 #include "ui/widgets/top_bar.hpp"
 #include "ui/widgets/type_chips.hpp"
 
@@ -189,10 +190,7 @@ void HomeScreen::update_because() {
                             because_rail_->set_visible(any);
                             because_rail_->set_items(because_items_.size(), [this](Ui &, size_t i) {
                                 const auto &it = because_items_[i];
-                                auto card = std::make_unique<Card>(it.name, it.poster_url,
-                                                                   it.year > 0 ? std::to_string(it.year) : std::string());
-                                card->image_aspect = 1.5f;
-                                return card;
+                                return std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
                             });
                             // The most recent show may have changed while this loaded.
                             update_because();
@@ -206,7 +204,7 @@ void HomeScreen::rebuild_resume() {
     resume_rail_->set_visible(!resume_.empty());
     resume_rail_->set_items(resume_.size(), [this](Ui &, size_t i) {
         const auto &r = resume_[i];
-        auto card = std::make_unique<Card>(r.show.name, r.show.poster_url, r.episode.name);
+        auto card = std::make_unique<PosterCard>(r.show.name, r.show.poster_url, r.show.year, r.episode.name);
         card->image_aspect = 9.0f / 16.0f;
         return card;
     });
@@ -340,7 +338,7 @@ void HomeScreen::rebuild_row(Row &row) {
     Row *raw = &row;
     row.rail->set_items(row.items.size(), [raw](Ui &, size_t i) {
         const auto &it = raw->items[i];
-        auto card = std::make_unique<Card>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string());
+        auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
         card->image_aspect = raw->horizontal ? 9.0f / 16.0f : 1.5f;
         return card;
     });

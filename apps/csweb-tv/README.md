@@ -67,6 +67,9 @@ the comment at the top of each screen names the classes. Known differences:
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available).
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
+- Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
+  release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream
+  does (`PosterCard`); upstream CloudStream shows no year on cards.
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.
