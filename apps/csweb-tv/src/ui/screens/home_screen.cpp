@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <ctime>
 #include <functional>
 #include <memory>
@@ -47,6 +48,23 @@ bool shown_in(const View *v, const View *screen) {
         if (!v->visible()) return false;
     }
     return true;
+}
+
+// The focusable view of a line of buttons next to `from` in a direction, or nullptr.
+View *beside(View *line, const View *from, bool right) {
+    View *best = nullptr;
+    const float x = from->screen_rect().cx();
+    std::function<void(View &)> visit = [&](View &v) {
+        if (!v.visible()) return;
+        if (v.focusable() && v.enabled() && &v != from) {
+            const float cx = v.screen_rect().cx();
+            if ((right ? cx > x : cx < x) && (best == nullptr || std::fabs(cx - x) < std::fabs(best->screen_rect().cx() - x)))
+                best = &v;
+        }
+        for (const auto &c : v.children()) visit(*c);
+    };
+    visit(*line);
+    return best;
 }
 }  // namespace
 
@@ -394,19 +412,34 @@ void HomeScreen::update(Ui &ui, float dt) {
 // so Up from a card went to the Source button, and Up from there to the row above (which remembers
 // its card), and so on, two presses a row, never reaching the navigation. With no line above, the
 // geometry takes focus to the top bar.
+//
+// Left and Right stay on the focused line, as in CloudStream's rows: a row moves card by card (the
+// row handles that) and stops at its ends; the hero's buttons and Clear history move among their own.
+// By geometry alone Left from a row's first card went up to the hero's Details button, and Left from
+// there to a card of a row far below whose cards were scrolled past the left edge.
 bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
-    if (e.action == wnk::input::Action::Up && e.phase != wnk::input::Phase::Release) {
-        const View *f = ui.focused();
-        const std::vector<View *> lines = page_lines();
-        for (size_t i = lines.size(); f != nullptr && i-- > 0;) {
-            if (!holds(lines[i], f)) continue;
-            for (size_t j = i; j-- > 0;) {
-                if (!shown_in(lines[j], this)) continue;
-                auto *rail = dynamic_cast<CollectionView *>(lines[j]);
-                if (rail != nullptr ? rail->count() > 0 && rail->focus_index(ui, rail->focused_index()) : ui.focus_within(lines[j]))
-                    return true;
-            }
-            break;
+    using wnk::input::Action;
+    if (e.phase == wnk::input::Phase::Release) return Screen::on_action(ui, e);
+    View *f = ui.focused();
+    const std::vector<View *> lines = page_lines();
+    size_t at = lines.size();
+    for (size_t i = 0; f != nullptr && i < lines.size(); i++) {
+        if (holds(lines[i], f)) at = i;
+    }
+    if (at == lines.size()) return Screen::on_action(ui, e);
+    auto *rail_at = dynamic_cast<CollectionView *>(lines[at]);
+    if (e.action == Action::Left || e.action == Action::Right) {
+        if (rail_at == nullptr) {
+            if (View *next = beside(lines[at], f, e.action == Action::Right)) ui.focus(next);
+        }
+        return true;
+    }
+    if (e.action == Action::Up) {
+        for (size_t j = at; j-- > 0;) {
+            if (!shown_in(lines[j], this)) continue;
+            auto *rail = dynamic_cast<CollectionView *>(lines[j]);
+            if (rail != nullptr ? rail->count() > 0 && rail->focus_index(ui, rail->focused_index()) : ui.focus_within(lines[j]))
+                return true;
         }
     }
     return Screen::on_action(ui, e);

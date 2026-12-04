@@ -67,7 +67,8 @@ the comment at the top of each screen names the classes. Known differences:
   media-type chips and puts pinned providers first.
 - Up on Home goes to the line of the page above (a row at the card it remembers, Clear history, the
   hero), also while that line is scrolled under the top bar, and to the top bar from the top line;
-  Up from the top bar stays there.
+  Up from the top bar stays there. Left and Right stay on their line, as in CloudStream's rows: a row
+  moves card by card and stops at its ends, the hero's buttons and Clear history move among their own.
 - Back to Home focuses the card that was opened, as the user's Fire TV fork does (FocusRestorer): when
   Continue watching was rebuilt meanwhile (an episode played from it), the same show, which may have
   moved to the front, else the same place in its row.
