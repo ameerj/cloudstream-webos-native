@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui/widgets/glass.hpp"
 
+#include "core/image_size_url.hpp"
 #include "ui/theme/theme.hpp"
 
 #include <algorithm>
@@ -106,7 +107,8 @@ void BlurSource::set_url(const std::string &url) {
     }
     if (g_images == nullptr || g_pool == nullptr || g_main == nullptr) return;
     // The previous blur stays until the new one is ready: the sharp image is loading meanwhile too.
-    ticket_ = g_images->request({url, 320, 320}, life_.weak(), [this, url](wnk::image::ImageResult r) {
+    // Fetched at its size, as the image widgets fetch theirs (often the same download as a poster card's).
+    ticket_ = g_images->request({core::sized_image_url(url, 320, 320), 320, 320}, life_.weak(), [this, url](wnk::image::ImageResult r) {
         ticket_ = 0;
         if (url != url_ || r.error != wnk::image::ImageError::None || !r.image) return;
         std::shared_ptr<const wnk::image::ImageRGBA> src = r.image;

@@ -85,6 +85,11 @@ void Application::on_start(wnk::app::Context &ctx) {
     make_dir(data_dir);
     ui::set_asset_root(app_dir);
     ui::glass::init(ctx.images(), &ctx.pool(), &ctx.dispatcher());
+    kit_images_ = ctx.ui().images();
+    if (kit_images_ != nullptr) {
+        images_ = std::make_unique<ui::SizedImageSource>(*kit_images_);
+        ctx.ui().set_image_source(images_.get());
+    }
     services_.ctx = &ctx;
 
     settings_ = std::make_unique<settings::SettingsStore>(ctx.store(), ctx.pool());
@@ -316,6 +321,8 @@ void Application::on_stop(wnk::app::Context &ctx) {
         nav_ = nullptr;
         screens.reset();
     }
+    // The kit destroys this delegate before the Ui: give the Ui its own source back.
+    if (images_) ui.set_image_source(kit_images_);
     // Before the runtime stops: its open year lookups would end as failures and be remembered so.
     services_.card_years = nullptr;
     card_years_.reset();
