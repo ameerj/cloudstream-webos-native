@@ -4,6 +4,7 @@
 #include "wnk_test.hpp"
 
 #include "player/link_probe.hpp"
+#include "player/media_factory.hpp"
 
 #include <algorithm>
 
@@ -63,7 +64,7 @@ TEST("lengths read like CloudStream's source list shows them") {
 
 TEST("an HLS link's length comes from its playlists, asked with the link's referer") {
     auto http = std::make_shared<PlaylistHttp>();
-    ProbeJob job{hls_link(), http, {}, 2160};
+    ProbeJob job{hls_link(), http, {}, 2160, {}};
     const LinkProbe p = probe_link(job, {});
     REQUIRE(p.state == LinkProbe::State::Done);
     CHECK_EQ(p.duration_ms, int64_t(1'320'500));
@@ -75,18 +76,36 @@ TEST("an HLS link's length comes from its playlists, asked with the link's refer
                       [](const auto &h) { return h.first == "referer" && h.second == "https://site.example/"; }));
 }
 
+TEST("a probe given an opening leaves the link open for the player to take over") {
+    auto http = std::make_shared<PlaylistHttp>();
+    auto source = std::shared_ptr<wnk::media::MediaSource>(make_source(hls_link(), http, {}, 2160));
+    auto opening = std::make_shared<ProbeOpening>(source, hls_link().url, "");
+    ProbeJob job{hls_link(), http, {}, 2160, opening};
+    const LinkProbe p = probe_link(job, {});
+    REQUIRE(p.state == LinkProbe::State::Done);
+    CHECK_EQ(p.duration_ms, int64_t(1'320'500));
+    CHECK(opening->finished());
+    CHECK(opening->opened());
+    const size_t asked = http->urls.size();
+    ProbedSource taken(opening);
+    REQUIRE(opening->adopt());
+    CHECK(taken.open(hls_link().url, nullptr));
+    CHECK_EQ(http->urls.size(), asked);  // the playlists are not asked for again
+    CHECK_EQ(taken.info().duration_us, int64_t(1'320'500'000));
+}
+
 TEST("a cancelled probe asks nothing") {
     auto http = std::make_shared<PlaylistHttp>();
     wnk::async::CancellationSource cancel;
     cancel.cancel();
-    const LinkProbe p = probe_link(ProbeJob{hls_link(), http, {}, 2160}, cancel.token());
+    const LinkProbe p = probe_link(ProbeJob{hls_link(), http, {}, 2160, {}}, cancel.token());
     CHECK(p.state == LinkProbe::State::Failed);
     CHECK_EQ(p.error, std::string("cancelled"));
     CHECK(http->urls.empty());
 }
 
 TEST("probes run best links first, a few at a time, and give up after the timeout") {
-    LinkProbes probes(2, 1000);
+    LinkProbes probes(2, 1000, 500);
     std::vector<size_t> started;
     std::vector<wnk::async::CancellationToken> tokens;
     auto start = [&](size_t i, const wnk::async::CancellationToken &t) {
@@ -115,12 +134,67 @@ TEST("probes run best links first, a few at a time, and give up after the timeou
     const auto expired = probes.expire(1200);
     REQUIRE(expired.size() == 1);
     CHECK_EQ(expired[0], size_t(1));
-    CHECK(tokens[1].cancelled());
+    // Its length counts as unknown from now on; it goes on a while (the player may take its open over).
     CHECK(probes.at(1).state == LinkProbe::State::Failed);
     CHECK(probes.at(1).timed_out);
+    CHECK(!tokens[1].cancelled());
+    CHECK(probes.expire(1400).empty());
+    CHECK(!tokens[1].cancelled());
+    probes.expire(1600);
+    CHECK(tokens[1].cancelled());
     CHECK(!tokens[2].cancelled());
     probes.cancel();
     CHECK(tokens[2].cancelled());
+}
+
+TEST("a probe that timed out and then read the length shows it") {
+    LinkProbes probes(1, 1000, 5000);
+    probes.schedule({0}, 1, {}, [](size_t, const wnk::async::CancellationToken &) { return std::string(); }, 0);
+    probes.expire(1000);
+    CHECK(probes.at(0).timed_out);
+    LinkProbe late;
+    late.state = LinkProbe::State::Done;
+    late.duration_ms = 1'320'000;
+    probes.finish(0, late);
+    CHECK(probes.at(0).state == LinkProbe::State::Done);
+    CHECK(!probes.at(0).timed_out);
+    CHECK_EQ(probes.at(0).duration_ms, int64_t(1'320'000));
+}
+
+TEST("the player takes a probe's open once, through the same proxy; unused ended ones are dropped") {
+    struct Nothing : wnk::media::MediaSource {
+        wnk::media::MediaInfo media;
+        bool open(const std::string &, std::string *) override { return true; }
+        const wnk::media::MediaInfo &info() const override { return media; }
+        bool select(int, int, const wnk::media::BackendCaps &, wnk::media::StreamFormat *, std::string *) override { return true; }
+        Read read(wnk::media::Packet *, std::string *) override { return Read::EndOfStream; }
+        bool seek(int64_t, std::string *) override { return true; }
+        void interrupt() override {}
+        void reset_interrupt() override {}
+    };
+    LinkProbes probes;
+    auto opening = [](const std::string &proxy) {
+        return std::make_shared<ProbeOpening>(std::make_shared<Nothing>(), "https://cdn.example/v.mp4", proxy);
+    };
+    auto queued = opening(""), running = opening("http://proxy.example:8080"), opened = opening(""), other = opening("");
+    probes.hold_opening(0, queued);
+    probes.hold_opening(1, running);
+    probes.hold_opening(2, opened);
+    probes.hold_opening(3, other);
+    running->begin();
+    opened->begin();
+    opened->finish(true);
+    other->begin();
+    other->finish(true);
+    CHECK(probes.take_opening(0, "") == nullptr);  // not begun: queued behind other probes
+    CHECK(probes.take_opening(1, "") == nullptr);  // through another proxy
+    CHECK(probes.take_opening(1, "http://proxy.example:8080") == running);
+    CHECK(probes.take_opening(1, "http://proxy.example:8080") == nullptr);
+    // Ended and not kept: dropped (link 3); the kept one (link 2) and those still opening stay.
+    const auto dropped = probes.drop_openings(2);
+    REQUIRE(dropped.size() == 1);
+    CHECK(dropped[0] == other);
+    CHECK(probes.take_opening(2, "") == opened);
 }
 
 TEST("the player's own length stands in for a probe that could not tell") {

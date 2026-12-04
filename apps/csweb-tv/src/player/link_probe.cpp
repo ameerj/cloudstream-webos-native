@@ -60,17 +60,23 @@ LinkProbe probe_link(const ProbeJob &job, const wnk::async::CancellationToken &t
     LinkProbe p;
     runtime::Link link = job.link;
     link.audio_tracks.clear();  // the length is the video's: separate audio streams are not opened
-    std::shared_ptr<MediaSource> source(make_source(link, job.http, job.device, job.max_height));
+    std::shared_ptr<MediaSource> source =
+        job.opening ? job.opening->source() : std::shared_ptr<MediaSource>(make_source(link, job.http, job.device, job.max_height));
     // The token may be cancelled on another thread while open() returns: the source stays alive for it.
+    // Once the player has taken the open over, it is the player's to interrupt.
     std::weak_ptr<MediaSource> weak = source;
-    const uint64_t on_cancel = token.on_cancel([weak] {
+    std::weak_ptr<ProbeOpening> opening = job.opening;
+    const uint64_t on_cancel = token.on_cancel([weak, opening] {
+        if (auto o = opening.lock(); o && o->adopted()) return;
         if (auto s = weak.lock()) s->interrupt();
     });
     std::string error;
+    if (job.opening) job.opening->begin();
     const bool ok = !token.cancelled() && source->open(link.url, &error);
     token.remove_callback(on_cancel);
     p.took_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     if (!ok) {
+        if (job.opening) job.opening->finish(false);
         p.state = LinkProbe::State::Failed;
         p.error = token.cancelled() ? std::string("cancelled") : core::redact_queries(error.empty() ? "cannot open" : error);
         return p;
@@ -93,6 +99,8 @@ LinkProbe probe_link(const ProbeJob &job, const wnk::async::CancellationToken &t
             }
         }
     }
+    // Last: the player may be waiting to use the source, and the probe must not read it after that.
+    if (job.opening) job.opening->finish(true);
     return p;
 }
 
@@ -110,7 +118,15 @@ bool LinkProber::probe(ProbeJob job, wnk::async::CancellationToken token, wnk::a
         [job = std::move(job)](const wnk::async::CancellationToken &t) { return probe_link(job, t); }, std::move(done));
 }
 
-LinkProbes::LinkProbes(size_t max_running, double timeout_ms) : max_running_(max_running), timeout_ms_(timeout_ms) {}
+void LinkProber::discard(std::vector<std::shared_ptr<ProbeOpening>> openings) {
+    if (openings.empty()) return;
+    for (const auto &o : openings) o->source()->interrupt();  // stops reading ahead now
+    auto held = std::make_shared<std::vector<std::shared_ptr<ProbeOpening>>>(std::move(openings));
+    pool_.submit([held](const wnk::async::CancellationToken &) { held->clear(); });
+}
+
+LinkProbes::LinkProbes(size_t max_running, double timeout_ms, double overtime_ms)
+    : max_running_(max_running), timeout_ms_(timeout_ms), overtime_ms_(overtime_ms) {}
 
 LinkProbes::~LinkProbes() { cancel(); }
 
@@ -171,8 +187,11 @@ void LinkProbes::finish(size_t index, LinkProbe result) {
             result.error.clear();
         }
     }
+    // A probe that timed out and failed later stays "timed out" (its server is slow, not broken).
+    if (s.overtime && result.state == LinkProbe::State::Failed) result.timed_out = true;
     s.probe = std::move(result);
     s.cancel.reset();
+    s.overtime = false;
 }
 
 void LinkProbes::learn(size_t index, int64_t duration_ms, int width, int height) {
@@ -201,9 +220,13 @@ std::vector<size_t> LinkProbes::expire(double now_ms) {
     std::vector<size_t> out;
     for (size_t i = 0; i < slots_.size(); i++) {
         Slot &s = slots_[i];
+        if (s.overtime && now_ms - s.started_ms >= timeout_ms_ + overtime_ms_) {
+            // Given up for good, unless the player is waiting for this open.
+            if (s.cancel && !s.taken) s.cancel->cancel();
+            s.cancel.reset();
+            s.overtime = false;
+        }
         if (s.probe.state != LinkProbe::State::Probing || now_ms - s.started_ms < timeout_ms_) continue;
-        if (s.cancel) s.cancel->cancel();
-        s.cancel.reset();
         s.probe.took_ms = now_ms - s.started_ms;
         if (s.probe.from_player) {
             s.probe.state = LinkProbe::State::Done;
@@ -212,11 +235,36 @@ std::vector<size_t> LinkProbes::expire(double now_ms) {
             s.probe.error = "timed out";
             s.probe.timed_out = true;
         }
+        // Its length counts as unknown from now on, but it goes on: the player may take its open over.
+        s.overtime = overtime_ms_ > 0;
+        if (!s.overtime) {
+            if (s.cancel && !s.taken) s.cancel->cancel();
+            s.cancel.reset();
+        }
         out.push_back(i);
     }
     return out;
 }
 
 void LinkProbes::cancel() { all_.cancel(); }
+
+void LinkProbes::hold_opening(size_t index, std::shared_ptr<ProbeOpening> opening) { slot(index).opening = std::move(opening); }
+
+std::shared_ptr<ProbeOpening> LinkProbes::take_opening(size_t index, const std::string &proxy) {
+    if (index >= slots_.size()) return nullptr;
+    Slot &s = slots_[index];
+    if (!s.opening || s.opening->proxy() != proxy || !s.opening->adopt()) return nullptr;
+    s.taken = true;
+    return std::exchange(s.opening, nullptr);
+}
+
+std::vector<std::shared_ptr<ProbeOpening>> LinkProbes::drop_openings(size_t keep) {
+    std::vector<std::shared_ptr<ProbeOpening>> out;
+    for (size_t i = 0; i < slots_.size(); i++) {
+        Slot &s = slots_[i];
+        if (i != keep && s.opening && s.opening->finished()) out.push_back(std::exchange(s.opening, nullptr));
+    }
+    return out;
+}
 
 }  // namespace csweb::player
