@@ -199,8 +199,11 @@ HomeScreen::HomeScreen(app::Services &s) : Screen("Home"), s_(s) {
     clock_ = &top_->right().add<Label>("");
     clock_->set_bold(true);
     // Beside the Source button, on its centre line and clear of it: stretched to the bar's height the
-    // time stood at the top, against the button's corner.
+    // time stood at the top, against the button's corner. On a dark backing, as the cards' years, so it
+    // reads over bright artwork too.
     clock_->set_align(Align::Center, Align::Center);
+    clock_->set_padding({14, 6, 14, 6});
+    clock_->set_background(theme::kBadge, 14);
     top_->right().set_gap(32);
 
     plugins_sub_ = s_.plugins_changed.subscribe([this] {
