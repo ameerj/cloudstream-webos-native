@@ -148,3 +148,68 @@ TEST("an empty list keeps a row to stand on; source keys go both ways") {
     CHECK_EQ(source_index("source.1x"), SIZE_MAX);
     CHECK_EQ(source_index("audio.1"), SIZE_MAX);
 }
+
+namespace {
+wnk::media::VideoRendition rend(int w, int h, int64_t bw, bool playing = false) {
+    wnk::media::VideoRendition r;
+    r.width = w;
+    r.height = h;
+    r.bandwidth = bw;
+    r.codec = wnk::media::CodecId::H264;
+    r.playing = playing;
+    return r;
+}
+
+wnk::media::TrackInfo track(int index, wnk::media::TrackType type, const std::string &title, const std::string &codec) {
+    wnk::media::TrackInfo t;
+    t.index = index;
+    t.type = type;
+    t.title = title;
+    t.codec_label = codec;
+    return t;
+}
+}  // namespace
+
+TEST("quality: Auto and the renditions largest first, the one in force checked") {
+    TracksInput in;
+    in.renditions = {rend(640, 360, 600000), rend(1280, 720, 1500000, true)};
+    in.tracks = {track(0, wnk::media::TrackType::Video, "", "h264")};
+    PanelPage p = tracks_page(in);
+    CHECK(keys(p) == (std::vector<std::string>{"video", "quality.auto", "quality.1", "quality.0", "audio", "audio.none"}));
+    CHECK_EQ(p.rows[0].title, std::string("Video quality  \xC2\xB7  H.264"));
+    CHECK(p.rows[1].mark == PanelRow::Mark::Check && p.rows[1].detail == "720p now");
+    CHECK(p.rows[2].detail.find("on screen") != std::string::npos);
+    CHECK_EQ(p.focus, std::string("quality.auto"));
+    in.pinned = 0;
+    p = tracks_page(in);
+    CHECK(find(p, "quality.auto")->mark == PanelRow::Mark::None && find(p, "quality.0")->mark == PanelRow::Mark::Check);
+    CHECK_EQ(p.focus, std::string("quality.0"));
+    CHECK_EQ(p.context, std::string("360p"));
+}
+
+TEST("quality: a file has its one picture; audio tracks are listed with the playing one checked") {
+    TracksInput in;
+    wnk::media::TrackInfo video = track(0, wnk::media::TrackType::Video, "", "h264");
+    video.width = 1920;
+    video.height = 1080;
+    wnk::media::TrackInfo en = track(1, wnk::media::TrackType::Audio, "English", "aac");
+    en.language = "eng";
+    en.channels = 2;
+    wnk::media::TrackInfo es = track(2, wnk::media::TrackType::Audio, "", "eac3");
+    es.language = "spa";
+    es.channels = 6;
+    in.tracks = {video, en, es};
+    in.video_track = 0;
+    in.audio_track = 2;
+    const PanelPage p = tracks_page(in);
+    const PanelRow *only = find(p, "quality.only");
+    REQUIRE(only != nullptr);
+    CHECK(only->kind == PanelRow::Kind::Info && only->mark == PanelRow::Mark::Check && only->title == "1080p");
+    CHECK_EQ(only->detail, std::string("1920\xC3\x97" "1080  \xC2\xB7  H264  \xC2\xB7  the only one"));
+    CHECK(find(p, "audio.1")->title == "English" && find(p, "audio.1")->mark == PanelRow::Mark::None);
+    CHECK_EQ(find(p, "audio.1")->detail, std::string("eng  \xC2\xB7  AAC  \xC2\xB7  Stereo"));
+    CHECK(find(p, "audio.2")->title == "spa" && find(p, "audio.2")->mark == PanelRow::Mark::Check);
+    CHECK_EQ(p.context, std::string("1080p  \xC2\xB7  spa"));
+    CHECK_EQ(key_number("audio.2", "audio."), 2);
+    CHECK_EQ(key_number("quality.auto", "quality."), -1);
+}

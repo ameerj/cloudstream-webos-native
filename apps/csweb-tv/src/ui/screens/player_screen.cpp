@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <strings.h>
 #include <utility>
 
@@ -57,12 +58,6 @@ std::string host_of(const std::string &url) {
     std::string host = url.substr(start + 3, end == std::string::npos ? std::string::npos : end - start - 3);
     if (const size_t at = host.rfind('@'); at != std::string::npos) host.erase(0, at + 1);
     return host;
-}
-
-std::string track_name(const TrackInfo &t) {
-    std::string name = !t.title.empty() ? t.title : !t.language.empty() ? t.language : "Track " + std::to_string(t.index);
-    if (!t.codec_label.empty()) name += " (" + t.codec_label + ")";
-    return name;
 }
 }  // namespace
 
@@ -136,10 +131,10 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     src.name = "player.sources";
     buttons.add<PillButton>("Subtitles", "subtitles", PillButton::Style::Glass, [this](Ui &ui) { open_subtitles(ui); }, 64)
         .name = "player.subtitles";
-    buttons.add<PillButton>("Audio", "audio", PillButton::Style::Glass, [this](Ui &ui) { open_audio(ui); }, 64).name =
-        "player.audio";
-    buttons.add<PillButton>("Quality", "settings", PillButton::Style::Glass, [this](Ui &ui) { open_quality(ui); }, 64)
-        .name = "player.quality";
+    // The fork's Tracks: the video quality and the audio track, in one tab of the panel.
+    buttons.add<PillButton>("Quality & audio", "audio", PillButton::Style::Glass,
+                            [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Tracks); }, 64)
+        .name = "player.tracks";
     // FullScreenPlayer's speed button: its label is the speed when that is not 1x.
     speed_btn_ = &buttons.add<PillButton>("Speed", "speed", PillButton::Style::Glass, [this](Ui &ui) { open_speed(ui); }, 64);
     speed_btn_->name = "player.speed";
@@ -876,10 +871,14 @@ void PlayerScreen::show_controls() {
 
 bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     if (e.phase == Phase::Release) return false;
-    // The remote's red key opens Sources (the fork's S key), and closes it again.
-    if (e.action == Action::Red && started_) {
-        if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == PlayerPanel::Tab::Sources) close_panel(ui, false);
-        else open_panel(ui, PlayerPanel::Tab::Sources);
+    // The remote's colour keys open the panel's tabs, in their order (red: Sources, the fork's S key),
+    // and close it again.
+    const auto tab = e.action == Action::Red     ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
+                     : e.action == Action::Green ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Tracks)
+                                                 : std::nullopt;
+    if (tab && started_) {
+        if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == *tab) close_panel(ui, false);
+        else open_panel(ui, *tab);
         return true;
     }
     if (!controller_) return false;
@@ -1073,7 +1072,19 @@ void PlayerScreen::close_panel(Ui &ui, bool show_bar) {
     if (show_bar) show_controls();
 }
 
-player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab) const {
+player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
+    if (tab == PlayerPanel::Tab::Tracks) {
+        player::TracksInput in;
+        if (controller_) {
+            const PlaybackSnapshot snap = controller_->snapshot();
+            in.renditions = snap.video_renditions;
+            in.pinned = snap.video_rendition_pinned;
+            in.tracks = snap.info.tracks;
+            in.video_track = snap.video_track;
+            in.audio_track = snap.audio_track;
+        }
+        return player::tracks_page(in);
+    }
     player::SourcesInput in;
     in.links = links_;
     for (size_t i = 0; i < links_.size(); i++) in.probes.push_back(probes_.at(i));
@@ -1087,7 +1098,16 @@ player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab) const {
 }
 
 void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
-    if (const size_t i = player::source_index(key); i < links_.size()) choose_source(ui, i);
+    if (const size_t i = player::source_index(key); i < links_.size()) {
+        choose_source(ui, i);
+    } else if (key == "quality.auto") {
+        choose_quality(ui, -1);
+    } else if (const int q = player::key_number(key, "quality."); q >= 0) {
+        choose_quality(ui, q);
+    } else if (const int a = player::key_number(key, "audio."); a >= 0 && controller_) {
+        WNK_LOGI(kCat, "player: audio track %d", a);
+        controller_->set_audio_track(a);
+    }
 }
 
 void PlayerScreen::choose_source(Ui &ui, size_t i) {
@@ -1135,7 +1155,7 @@ void PlayerScreen::open_subtitles(Ui &ui) {
     for (const TrackInfo &t : tracks_) {
         if (t.type != TrackType::Subtitle || t.subtitle == SubtitleKind::None) continue;
         const int index = t.index;
-        list.add<PillButton>(track_name(t), external_sub_ < 0 && embedded == index ? "check" : "", PillButton::Style::Glass,
+        list.add<PillButton>(player::track_name(t), external_sub_ < 0 && embedded == index ? "check" : "", PillButton::Style::Glass,
                              [this, dlg, index](Ui &u) {
                                  external_sub_ = -1;
                                  if (controller_) controller_->set_subtitle_track(index);
@@ -1234,74 +1254,6 @@ void PlayerScreen::open_subtitle_delay(Ui &ui) {
 int64_t PlayerScreen::seek_us(bool controls_hidden) const {
     const long long s = s_.settings->get_int(controls_hidden ? settings::kSeekOff : settings::kSeekOn, 10);
     return (s > 0 && s <= 600 ? s : 10) * 1000000LL;
-}
-
-void PlayerScreen::open_audio(Ui &ui) {
-    if (!controller_) return;
-    const PlaybackSnapshot snap = controller_->snapshot();
-    auto d = std::make_unique<GlassDialog>("Audio");
-    Dialog *dlg = d.get();
-    size_t count = 0;
-    for (const TrackInfo &t : tracks_) {
-        if (t.type != TrackType::Audio) continue;
-        ++count;
-        const int index = t.index;
-        d->body().add<PillButton>(track_name(t), index == snap.audio_track ? "check" : "", PillButton::Style::Glass,
-                                  [this, dlg, index](Ui &u) {
-                                      if (controller_) controller_->set_audio_track(index);
-                                      dlg->dismiss(u);
-                                  }, 60);
-    }
-    if (count == 0) d->body().add<Label>("No audio tracks to choose from.").set_muted(true);
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-}
-
-void PlayerScreen::open_quality(Ui &ui) {
-    if (!controller_) return;
-    const PlaybackSnapshot snap = controller_->snapshot();
-    const std::vector<VideoRendition> &list = snap.video_renditions;
-    // The fork's Tracks tab (GeneratorPlayer.buildTrackPanel): Auto or a fixed video quality, applied while
-    // the video plays on, beside it rather than over it.
-    auto d = std::make_unique<GlassDialog>("Quality", list.empty() ? std::string() : player::video_codec_name(list.front()));
-    Dialog *dlg = d.get();
-    d->set_scrim(false);
-    d->anchor_top_right({1920.0f - theme::kSafeX, 60.0f});
-    View *current = nullptr;
-    if (list.size() < 2) {
-        d->body().add<Label>("This link has one quality.").set_muted(true);
-    } else {
-        std::string playing;
-        for (size_t i = 0; i < list.size(); ++i) {
-            if (list[i].playing) playing = player::quality_label(list, static_cast<int>(i));
-        }
-        auto &automatic = d->body().add<PillButton>("Auto", snap.video_rendition_pinned < 0 ? "check" : "", PillButton::Style::Glass,
-                                                    [this, dlg](Ui &u) {
-                                                        dlg->dismiss(u);
-                                                        choose_quality(u, -1);
-                                                    }, 60);
-        automatic.name = "quality.auto";
-        if (snap.video_rendition_pinned < 0) {
-            current = &automatic;
-            if (!playing.empty()) automatic.set_suffix("  ·  " + playing);
-        }
-        for (const int i : player::quality_order(list)) {
-            const VideoRendition &r = list[static_cast<size_t>(i)];
-            std::string detail = player::quality_detail(r);
-            if (r.playing) detail += detail.empty() ? "playing" : "  ·  playing";
-            auto &b = d->body().add<PillButton>(player::quality_label(list, i), snap.video_rendition_pinned == i ? "check" : "",
-                                                PillButton::Style::Glass, [this, dlg, i](Ui &u) {
-                                                    dlg->dismiss(u);
-                                                    choose_quality(u, i);
-                                                }, 60);
-            if (!detail.empty()) b.set_suffix("  ·  " + detail);
-            b.name = "quality." + std::to_string(i);
-            if (snap.video_rendition_pinned == i) current = &b;
-        }
-    }
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-    if (current) ui.focus(current);
 }
 
 void PlayerScreen::choose_quality(Ui &ui, int index) {

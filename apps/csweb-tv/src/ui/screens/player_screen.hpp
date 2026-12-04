@@ -10,10 +10,10 @@
 //     LinkDurationProber) and shown in Sources; once one is as long as expected (the plugin's or
 //     TMDB's runtime, or what most sources agree on), links of another length are not played by
 //     themselves and are listed under "Different video" (player/link_choice);
-//   - Sources are chosen in a panel over the video, which plays on (ui/widgets/player_panel, the
-//     fork's SourcePanel; Red opens it), and update there as links arrive and lengths are read;
-//     Subtitles (the plugin's subtitle files and the stream's own tracks) and Audio are chosen from
-//     the controls;
+//   - Sources, and Quality & audio, are chosen in a panel over the video, which plays on
+//     (ui/widgets/player_panel, the fork's SourcePanel; the red and green keys open it), and update
+//     there as links arrive and lengths are read; Subtitles (the plugin's subtitle files and the
+//     stream's own tracks) are chosen from the controls;
 //   - it starts where the viewer stopped (getPos), saves the position as it plays
 //     (setViewPosAndResume), and plays the next episode when one ends (autoplay_next_key);
 //   - subtitles in the chosen language turn on by themselves (autoSelectSubtitles), can be delayed
@@ -113,11 +113,9 @@ class PlayerScreen : public wnk::ui::Screen {
     // The viewer picked link `index`: it plays from where the playing one was.
     void choose_source(wnk::ui::Ui &ui, size_t index);
     void open_subtitles(wnk::ui::Ui &ui);
-    void open_audio(wnk::ui::Ui &ui);
     void open_speed(wnk::ui::Ui &ui);
     void apply_speed(double speed);  // also kept for the next videos
-    void open_quality(wnk::ui::Ui &ui);
-    void choose_quality(wnk::ui::Ui &ui, int index);  // -1: automatic
+    void choose_quality(wnk::ui::Ui &ui, int index);  // a video rendition; -1: automatic
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index);
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);

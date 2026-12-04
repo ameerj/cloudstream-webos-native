@@ -2,6 +2,7 @@
 #include "player/panel_page.hpp"
 
 #include "player/link_priority.hpp"
+#include "player/quality_choice.hpp"
 
 #include <algorithm>
 
@@ -27,6 +28,55 @@ PanelChip::Tone quality_tone(const std::string &q) {
 const LinkProbe &probe_of(const SourcesInput &in, size_t i) {
     static const LinkProbe none;
     return i < in.probes.size() ? in.probes[i] : none;
+}
+
+PanelRow header(const std::string &key, const std::string &title) {
+    PanelRow r;
+    r.kind = PanelRow::Kind::Header;
+    r.key = key;
+    r.title = title;
+    return r;
+}
+
+PanelRow info(const std::string &key, const std::string &title, const std::string &detail = {}) {
+    PanelRow r;
+    r.kind = PanelRow::Kind::Info;
+    r.key = key;
+    r.title = title;
+    r.detail = detail;
+    r.tone = PanelRow::Tone::Muted;
+    return r;
+}
+
+std::string upper(std::string s) {
+    for (char &c : s) c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+    return s;
+}
+
+std::string channels_label(int channels) {
+    switch (channels) {
+        case 0: return {};
+        case 1: return "Mono";
+        case 2: return "Stereo";
+        case 6: return "5.1";
+        case 8: return "7.1";
+        default: return std::to_string(channels) + " channels";
+    }
+}
+
+// An audio track: its title, else its language, else its place; with the codec and channels beside.
+std::string audio_title(const wnk::media::TrackInfo &t, int place) {
+    if (!t.title.empty()) return t.title;
+    if (!t.language.empty() && t.language != "und") return t.language;
+    return "Track " + std::to_string(place);
+}
+
+std::string audio_detail(const wnk::media::TrackInfo &t) {
+    std::string out;
+    if (!t.title.empty() && !t.language.empty() && t.language != "und") add(out, t.language);
+    add(out, upper(t.codec_label));
+    add(out, channels_label(t.channels));
+    return out;
 }
 
 PanelRow source_row(const SourcesInput &in, const LinkChoice &choice, size_t i, bool apart) {
@@ -93,12 +143,16 @@ bool operator==(const PanelPage &a, const PanelPage &b) {
 
 std::string source_key(size_t index) { return "source." + std::to_string(index); }
 
-size_t source_index(const std::string &key) {
-    const std::string prefix = "source.";
-    if (key.rfind(prefix, 0) != 0 || key.size() == prefix.size()) return SIZE_MAX;
+int key_number(const std::string &key, const std::string &prefix) {
+    if (key.rfind(prefix, 0) != 0 || key.size() == prefix.size() || key.size() - prefix.size() > 9) return -1;
     const std::string n = key.substr(prefix.size());
-    if (!std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; }) || n.size() > 9) return SIZE_MAX;
-    return static_cast<size_t>(std::stoul(n));
+    if (!std::all_of(n.begin(), n.end(), [](char c) { return c >= '0' && c <= '9'; })) return -1;
+    return std::stoi(n);
+}
+
+size_t source_index(const std::string &key) {
+    const int n = key_number(key, "source.");
+    return n < 0 ? SIZE_MAX : static_cast<size_t>(n);
 }
 
 std::string source_quality(const runtime::Link &link, const LinkProbe &probe) {
@@ -132,21 +186,13 @@ PanelPage sources_page(const SourcesInput &in, const LinkChoice &choice) {
     }
     for (size_t i : unplayable) page.rows.push_back(source_row(in, choice, i, false));
     if (!different.empty()) {
-        PanelRow header;
-        header.kind = PanelRow::Kind::Header;
-        header.key = "different";
-        header.title = "Different video";
-        add(header.title, "expected " + duration_label(choice.reference_ms()));
-        page.rows.push_back(header);
+        std::string title = "Different video";
+        add(title, "expected " + duration_label(choice.reference_ms()));
+        page.rows.push_back(header("different", title));
         for (size_t i : different) page.rows.push_back(source_row(in, choice, i, true));
     }
     if (page.rows.empty()) {
-        PanelRow none;
-        none.kind = PanelRow::Kind::Info;
-        none.key = "source.none";
-        none.title = in.loading ? "Looking for sources\xE2\x80\xA6" : "No sources found";
-        none.tone = PanelRow::Tone::Muted;
-        page.rows.push_back(none);
+        page.rows.push_back(info("source.none", in.loading ? "Looking for sources\xE2\x80\xA6" : "No sources found"));
     }
 
     const int64_t ref = choice.reference_ms();
@@ -162,6 +208,92 @@ PanelPage sources_page(const SourcesInput &in, const LinkChoice &choice) {
     if (in.loading) add(page.context, "finding more\xE2\x80\xA6");
     page.focus = in.current < in.links.size() ? source_key(in.current) : std::string();
     return page;
+}
+
+PanelPage tracks_page(const TracksInput &in) {
+    using wnk::media::TrackInfo;
+    using wnk::media::TrackType;
+    PanelPage page;
+    const std::vector<wnk::media::VideoRendition> &v = in.renditions;
+    std::string on_screen;
+    for (size_t i = 0; i < v.size(); i++) {
+        if (v[i].playing) on_screen = quality_label(v, static_cast<int>(i));
+    }
+    std::string video_header = "Video quality";
+    if (!v.empty()) add(video_header, video_codec_name(v.front()));
+    page.rows.push_back(header("video", video_header));
+    std::string video_now;
+    if (v.size() >= 2) {
+        PanelRow automatic;
+        automatic.key = "quality.auto";
+        automatic.title = "Auto";
+        automatic.detail = in.pinned < 0 && !on_screen.empty() ? on_screen + " now" : "Follows the connection";
+        automatic.mark = in.pinned < 0 ? PanelRow::Mark::Check : PanelRow::Mark::None;
+        page.rows.push_back(automatic);
+        for (const int i : quality_order(v)) {
+            PanelRow r;
+            r.key = "quality." + std::to_string(i);
+            r.title = quality_label(v, i);
+            r.detail = quality_detail(v[static_cast<size_t>(i)]);
+            if (v[static_cast<size_t>(i)].playing) r.detail += r.detail.empty() ? "on screen" : " \xC2\xB7 on screen";
+            r.mark = in.pinned == i ? PanelRow::Mark::Check : PanelRow::Mark::None;
+            page.rows.push_back(r);
+        }
+        page.focus = in.pinned < 0 ? "quality.auto" : "quality." + std::to_string(in.pinned);
+        video_now = in.pinned < 0 ? "Auto" + (on_screen.empty() ? std::string() : " (" + on_screen + ")") : quality_label(v, in.pinned);
+    } else {
+        // A file, or a stream of one quality: nothing to choose, what it is is shown.
+        const TrackInfo *video = nullptr;
+        for (const TrackInfo &t : in.tracks) {
+            if (t.type == TrackType::Video && (video == nullptr || t.index == in.video_track)) video = &t;
+        }
+        PanelRow r;
+        if (v.size() == 1) {
+            r = info("quality.only", quality_label(v, 0), quality_detail(v.front()));
+        } else if (video != nullptr) {
+            std::string detail;
+            if (video->width > 0 && video->height > 0) add(detail, std::to_string(video->width) + "\xC3\x97" + std::to_string(video->height));
+            add(detail, upper(video->codec_label));
+            const std::string label = resolution_label(video->width, video->height);
+            r = info("quality.only", label.empty() ? "Video" : label, detail);
+        } else {
+            r = info("quality.only", in.tracks.empty() ? "Not known yet" : "No video");
+        }
+        r.mark = in.tracks.empty() && v.empty() ? PanelRow::Mark::None : PanelRow::Mark::Check;
+        if (r.mark == PanelRow::Mark::Check) {
+            r.tone = PanelRow::Tone::Normal;
+            add(r.detail, "the only one");
+        }
+        page.rows.push_back(r);
+        page.focus = r.key;
+        video_now = r.mark == PanelRow::Mark::Check ? r.title : std::string();
+    }
+
+    page.rows.push_back(header("audio", "Audio"));
+    std::string audio_now;
+    int place = 0, count = 0;
+    for (const TrackInfo &t : in.tracks) count += t.type == TrackType::Audio ? 1 : 0;
+    for (const TrackInfo &t : in.tracks) {
+        if (t.type != TrackType::Audio) continue;
+        PanelRow r;
+        r.key = "audio." + std::to_string(t.index);
+        r.title = audio_title(t, ++place);
+        r.detail = audio_detail(t);
+        const bool on = t.index == in.audio_track || count == 1;
+        r.mark = on ? PanelRow::Mark::Check : PanelRow::Mark::None;
+        if (on) audio_now = r.title;
+        page.rows.push_back(r);
+    }
+    if (count == 0) page.rows.push_back(info("audio.none", in.tracks.empty() ? "Not known yet" : "No audio tracks to choose from"));
+    add(page.context, video_now);
+    add(page.context, audio_now);
+    return page;
+}
+
+std::string track_name(const wnk::media::TrackInfo &t) {
+    std::string name = !t.title.empty() ? t.title : !t.language.empty() ? t.language : "Track " + std::to_string(t.index);
+    if (!t.codec_label.empty()) name += " (" + t.codec_label + ")";
+    return name;
 }
 
 }  // namespace csweb::player

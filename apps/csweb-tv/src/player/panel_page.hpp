@@ -9,11 +9,15 @@
 // length (green when it fits the reference, orange when not) and DV/HDR/Atmos, and whether it is
 // starting, playing, failed or cannot play. Links of another length (player/link_choice hidden) are
 // listed apart under "Different video", with the length expected in its header, still playable.
+//
+// Quality & audio: Auto or one of an adaptive link's video renditions, and the audio track.
 #pragma once
 
 #include "player/link_choice.hpp"
 #include "player/link_probe.hpp"
 #include "runtime/runtime_types.hpp"
+
+#include "wnk/media/media.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -75,8 +79,25 @@ PanelPage sources_page(const SourcesInput &in, const LinkChoice &choice);
 // The key of link `index`'s row, and back (SIZE_MAX for another key).
 std::string source_key(size_t index);
 size_t source_index(const std::string &key);
+// The number after `prefix` in a row's key ("audio.2" → 2); -1 when the key is not `prefix` + digits.
+int key_number(const std::string &key, const std::string &prefix);
 // A link's picture size for a chip: the probed size, else the link's stated quality, else what its
 // name says ("4K", "1080p"...); "" when nothing is known.
 std::string source_quality(const runtime::Link &link, const LinkProbe &probe);
+
+// ---- Quality & audio --------------------------------------------------------------------------------
+
+struct TracksInput {
+    std::vector<wnk::media::VideoRendition> renditions;  // PlaybackSnapshot::video_renditions
+    int pinned = -1;                                      // video_rendition_pinned (-1: Auto)
+    std::vector<wnk::media::TrackInfo> tracks;            // the media's tracks
+    int video_track = -1, audio_track = -1;               // the streams playing
+};
+// The fork's Tracks tab (fde1f267). "Video quality": Auto ("quality.auto") and each rendition of an
+// HLS/DASH link, largest first ("quality.<index>"), or the one picture a file has; "Audio": each audio
+// track ("audio.<stream index>"). The ones in force are checked.
+PanelPage tracks_page(const TracksInput &in);
+// A subtitle track's name: its title, else its language, else "Track N"; with the codec.
+std::string track_name(const wnk::media::TrackInfo &t);
 
 }  // namespace csweb::player
