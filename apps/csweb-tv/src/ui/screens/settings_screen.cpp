@@ -201,6 +201,12 @@ SettingsScreen::SettingsScreen(app::Services &s) : Screen("Settings"), s_(s) {
     list.add<Toggle>("Autoplay next episode", st->get_bool(settings::kAutoplayNext, true), [st](Ui &, bool on) {
         st->set(settings::kAutoplayNext, on);
     }).name = "settings.autoplay";
+    list.add<Toggle>("Hide sources of a different length", settings::hide_wrong_duration_sources(*st), [st](Ui &, bool on) {
+        st->set(settings::kHideWrongDuration, on);
+    }).set_description("Once a source is as long as the episode or movie should be, sources much longer or shorter "
+                       "(another episode, a movie, a trailer) move to \"Different video\" in Sources and are not "
+                       "played by themselves")
+      .name = "settings.hide_wrong_duration";
     list.add<Choice>("Seek time with controls shown", seek_options(), seek_index(st->get_int(settings::kSeekOn, 10)),
                      [st](Ui &, int i) { st->set(settings::kSeekOn, kSeekValues[i]); })
         .name = "settings.seek_on";

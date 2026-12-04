@@ -76,6 +76,16 @@ the comment at the top of each screen names the classes. Known differences:
   duration), else TMDB's, as in the fork (ExpectedRuntimeLookup): by the TMDB or IMDb id found in
   the link data (CineStream's is JSON with both; the runtime passes it unchanged), else by a TMDB
   search for the title and year. Kept for the session ("runtime:" in events.log).
+- Sources of another length (Settings → Player → "Hide sources of a different length", on by
+  default; the fork's HideWrongDurationSources): the reference length is the expected runtime when a
+  source agrees with it or the sources do not agree, else what a strict majority of the sources
+  agree on (within 25 %, at least 5 minutes). Once one usable source fits it, sources of another
+  length are listed under "Different video" in Sources and are not picked, tried as the next link or
+  counted on Skip loading. The pick is the best ranked source that fits, else the one nearest the
+  expected runtime (within 3x), else the best ranked; before it, the player waits up to 4 s for the
+  lengths of better ranked sources. A source the player picked that turns out to be of another
+  length is replaced by one that fits (at most twice), from where the episode resumed; sources the
+  viewer picks are left alone. Logged as "sources:", "start:", "next:" and "switch:".
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream

@@ -7,7 +7,9 @@
 //     link (player/link_priority.hpp);
 //   - a link that fails is marked and the next one is tried (nextMirror); none left: "No links found";
 //   - each link's length and picture size are read as links arrive (player/link_probe, the fork's
-//     LinkDurationProber) and shown in Sources;
+//     LinkDurationProber) and shown in Sources; once one is as long as expected (the plugin's or
+//     TMDB's runtime, or what most sources agree on), links of another length are not played by
+//     themselves and are listed under "Different video" (player/link_choice);
 //   - Sources, Subtitles (the plugin's subtitle files and the stream's own tracks) and Audio are
 //     chosen from the controls;
 //   - it starts where the viewer stopped (getPos), saves the position as it plays
@@ -20,6 +22,7 @@
 #pragma once
 
 #include "app/router.hpp"
+#include "player/link_choice.hpp"
 #include "player/link_priority.hpp"
 #include "player/link_probe.hpp"
 #include "player/subtitle_file.hpp"
@@ -63,6 +66,15 @@ class PlayerScreen : public wnk::ui::Screen {
     void load_links();
     void links_changed();
     void start_best(wnk::ui::Ui &ui);
+    // What is known about the links, for choosing one (player/link_choice).
+    player::LinkChoice link_choice() const;
+    void pick_start(wnk::ui::Ui &ui, const player::LinkChoice &choice);
+    // "start: link 3 … (its length fits; …)", with the better ranked links passed over and why.
+    void log_pick(const char *what, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) const;
+    void update_skip();  // "Skip loading (n)"
+    // After lengths, links or failures changed: logs what is hidden and why, and switches away from
+    // an automatically picked link of another length.
+    void check_sources(wnk::ui::Ui &ui);
     void play_link(wnk::ui::Ui &ui, size_t index);
     // Opens `link` (links_[current_], or a torrent link turned into its local stream) in the player.
     void start_link(wnk::ui::Ui &ui, const runtime::Link &link);
@@ -110,6 +122,13 @@ class PlayerScreen : public wnk::ui::Screen {
     int64_t expected_ms_ = 0;    // the plugin's or TMDB's runtime, 0 unknown
     bool runtime_asked_ = false;
     wnk::async::CancellationSource runtime_cancel_;
+    bool auto_picked_ = false;       // the player chose the playing link itself (not the viewer)
+    int wrong_switches_ = 0;         // switches away from a link of another length, this episode
+    int64_t episode_start_ms_ = -1;  // where this episode resumed, for a link switched to
+    double start_wait_until_ms_ = 0;  // the first pick waits for lengths until then
+    bool sources_dirty_ = false;     // lengths, links or failures changed: check_sources
+    int64_t logged_reference_ms_ = 0;
+    std::set<size_t> logged_hidden_;
     runtime::RuntimeClient::RequestId request_ = 0;
     bool loading_ = true;
     bool started_ = false;   // a link was chosen (GeneratorPlayer.isPlayerActive)

@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Which link the player starts with, moves on to and switches to, from what is known about each
+// link: its rank (player/link_priority), whether it failed, and its length (player/link_probe)
+// against the reference length (player/source_duration_matcher). The rules are the CloudStream fork
+// for Fire TV's (GeneratorPlayer usableLinks, preferMatchingDuration, getNextLink,
+// awaitTopLinkDurations, switchAwayFromWrongDuration):
+//   - once some usable link is known to fit the reference, links of another length are hidden (the
+//     Sources list shows them under "Different video"): they are not picked, not tried as the next
+//     link and not counted; nothing is hidden before one fits, so a wrong runtime never hides all;
+//   - the pick is the best ranked link known to fit, else the one nearest the expected runtime
+//     (within 3x), else the best ranked;
+//   - before the first pick the player waits briefly for the lengths of the links ranked above the
+//     first that fits (or of the best few when none fits yet);
+//   - a link the player picked itself that turns out to have another length is switched for one that
+//     fits (at most twice per episode); links the viewer picked are left alone.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace csweb::player {
+
+inline constexpr size_t kStartProbedLinks = 3;   // waited for above the first link that fits
+inline constexpr size_t kProbedLinks = 6;        // waited for while none fits yet
+inline constexpr double kStartWaitMs = 4000;     // the longest the first pick waits for lengths
+inline constexpr int kMaxWrongDurationSwitches = 2;
+
+// What is known about one link.
+struct LinkState {
+    bool usable = false;      // playable and not failed (CloudStream's shouldUseLink)
+    int64_t duration_ms = 0;  // its length when known, else 0
+    bool pending = false;     // its length is still being read
+};
+
+struct ChoiceOptions {
+    bool hide_wrong = true;       // Settings: hide sources whose length does not match
+    bool check_durations = true;  // lengths decide the pick (either length setting is on)
+    int64_t expected_ms = 0;      // the plugin's or TMDB's runtime, 0 unknown
+};
+
+class LinkChoice {
+ public:
+    enum class Why { Fits, Nearest, Best };
+    struct Pick {
+        size_t index;
+        Why why;
+    };
+
+    // `links` by index; `order` their indices, best first.
+    LinkChoice(std::vector<LinkState> links, std::vector<size_t> order, ChoiceOptions options);
+
+    // The length links are compared against (SourceDurationMatcher.referenceMs over the usable
+    // links); 0 while there is none.
+    int64_t reference_ms() const { return reference_ms_; }
+    bool fits(size_t index) const;     // its length is known and close to the reference
+    bool differs(size_t index) const;  // its length is known and not close to the reference
+    // Some usable link fits and hiding is on: usable links of another length are hidden.
+    bool hiding() const;
+    std::vector<size_t> usable() const;  // best first, hidden ones left out
+    std::vector<size_t> hidden() const;  // usable links hidden for their length, best first
+
+    // The link to start with; none when no link is usable.
+    std::optional<Pick> start() const;
+    // The link to try after `current` (getNextLink): the usable links ranked after it.
+    std::optional<Pick> next_after(size_t current) const;
+    // `playing` turned out to have another length than the reference: the first usable link that fits.
+    std::optional<size_t> replacement_for(size_t playing) const;
+    // Links whose lengths are worth waiting for before the first pick.
+    std::vector<size_t> worth_waiting_for() const;
+
+ private:
+    std::optional<Pick> preferred(const std::vector<size_t> &among) const;
+    const LinkState &at(size_t index) const;
+
+    std::vector<LinkState> links_;
+    std::vector<size_t> order_;
+    ChoiceOptions options_;
+    int64_t reference_ms_ = 0;
+};
+
+// For the log: "fits", "nearest to the expected runtime", "best ranked".
+const char *why_text(LinkChoice::Why why);
+
+}  // namespace csweb::player
