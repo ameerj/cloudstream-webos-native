@@ -55,7 +55,8 @@ flowchart LR
 
 The [webOS Native App Kit](https://github.com/Native-Webos/webos-native-app-kit) supplies the
 SDL/OpenGL ES interface, remote input, networking, persistence, diagnostics and media integration.
-This repo fetches it at the commit pinned in [tools/fetch-kit.sh](tools/fetch-kit.sh).
+This repo fetches it at the commit pinned in [tools/fetch-kit.sh](tools/fetch-kit.sh), with this project's
+kit patches ([docs/kit-patches](docs/kit-patches/README.md)) applied on top.
 
 The app launches a separate, long-lived ART process through the runtime's own musl loader.
 CloudStream's API classes and this project's Android compatibility layer let supported extensions
@@ -140,8 +141,9 @@ export CSWEB_SRC="$PWD"
 tools/fetch-kit.sh
 ```
 
-Keep the kit at its pinned commit. App sources stay in this repository and are added through
-`WNK_EXTRA_APP_DIRS`; editing the kit is not required.
+Keep the kit at its pinned commit and patches (`tools/fetch-kit.sh` checks both). App sources stay in
+this repository and are added through `WNK_EXTRA_APP_DIRS`; a kit change goes in as a patch
+(docs/kit-patches/README.md).
 
 ### 1. Install build tools
 

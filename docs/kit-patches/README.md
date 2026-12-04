@@ -1,12 +1,32 @@
 # Kit patches
 
-The project builds on Native App Kit `8e4f9f7585a96d76f8d1cc3593c88fefc45f228d` (upstream `main`,
-2026-11-16) **without local changes**. `external/webos-native-app-kit` is a plain checkout of that commit,
-made or checked by `tools/fetch-kit.sh` (which holds the pinned commit; CI uses it too):
+The project builds on Native App Kit `c8eec8b5bd61b61cb7c8369743bf9b2097694afc` (upstream `main`,
+2026-11-23) with this project's patches 0008-0013 applied on top. `external/webos-native-app-kit` is a
+checkout of that commit plus the `*.patch` files here, in name order, made or checked by
+`tools/fetch-kit.sh` (which holds the pinned commit; CI uses it too):
 
     tools/fetch-kit.sh
 
-Until then the project carried six patches on `e10f35ecd6e27987cc866b28caea6be66a023fcc`. All six were
+It applies the patches with `git am` under a fixed committer identity and the patches' own dates, so
+every checkout gets the same commit ids. A checkout that already is the pinned commit plus exactly these
+patches (compared by patch id, so the same commits made by hand count too) is left as it is; one at the
+pinned commit alone gets them applied; any other is moved to the pinned commit and patched, but only if
+it has no local changes; patches that do not apply leave it at the pinned commit with an error.
+
+| Note | Change | Upstream |
+|---|---|---|
+| [0008 adaptive speed](0008-adaptive-speed.md) | Playback speed for VOD DASH and HLS (`AdaptiveSource::set_speed`) | not yet offered |
+| [0009 stop after reading](0009-segment-stop-after-reading.md) | `SegmentReader::stop_after_reading` | not yet offered |
+| [0010 video rendition choice](0010-video-rendition-choice.md) | `video_renditions` / `set_video_rendition` on sources and the controller; `MediaBackend::adaptive_limit` | not yet offered |
+| [0011 speed refused](0011-speed-refused.md) | `PlaybackSnapshot::speed_refused` / `speed_refused_why` | not yet offered |
+| [0012 re-select hint](0012-reselect-hint.md) | `MediaSource::hint_position`: a re-select opens an adaptive source once | not yet offered |
+| [0013 start speed](0013-start-speed.md) | `PlaybackOptions::speed` | not yet offered |
+
+From kit `5f91c56` to `c8eec8b` the project built on upstream commits without local
+changes; the notes below are the record of the patches before that, and of later changes made
+upstream directly.
+
+Before that the project carried six patches on `e10f35ecd6e27987cc866b28caea6be66a023fcc`. All six were
 offered upstream on 2026-10-20 as separate pull requests (one commit each, with extra tests and guide
 updates, checked with `tools/test.sh` host-debug and host-asan; 0006 also under ThreadSanitizer) and
 were merged:
@@ -25,8 +45,10 @@ The notes stay as the record of why each change was needed and how it was tested
 history. The upstream versions differ slightly from them: 0001 lives in `cmake/ExtraApps.cmake` with
 path checks, 0002's CMake comment is more precise, and every one has more tests.
 
-A future kit change goes here again as `NNNN-name.md` + `NNNN-name.patch` against the commit above,
-and upstream as a pull request.
+A kit change goes here as `NNNN-name.md` + `NNNN-name.patch` (`git format-patch --zero-commit
+--no-signature --no-numbered` from the pinned commit, one patch per kit commit, numbered on from the last
+one), and upstream as a pull request. When upstream has merged them, the pin moves past them and the
+`*.patch` files go (the notes stay).
 
 ## Later upstream changes from this project
 

@@ -158,6 +158,9 @@ jobs:
           LEGACY_FILES: ${{ steps.legacy.outputs.files }}
         run: |
           kit=$(tools/fetch-kit.sh --print)
+          kit_patches=$(ls docs/kit-patches/*.patch 2>/dev/null | wc -l)
+          kit_note=""
+          [[ $kit_patches -gt 0 ]] && kit_note=" with the $kit_patches patches in docs/kit-patches"
           inputs=$(sed -n 's#^\# mirror: .*/download/##p' runtime/inputs.lock)
           sha=$(cut -d' ' -f1 dist/SHA256SUMS)
           # The changelog for this version (docs/release-notes/<version>.md) comes first, when there is one.
@@ -174,7 +177,7 @@ jobs:
           The app ships no plugins and no content: it runs CloudStream extensions from repositories you add.
 
           **Built with**
-          - Native App Kit \`$kit\`
+          - Native App Kit \`$kit\`$kit_note
           - Plugin runtime from the pinned inputs in \`runtime/inputs.lock\` (release [$inputs](https://github.com/$GITHUB_REPOSITORY/releases/tag/$inputs), which also holds the sources of what the runtime ships)
           - CloudStream pre-release \`eb962b4\`
 
