@@ -27,7 +27,8 @@ apps/csweb-tv/
     library/           bookmarks, watch progress, history
     settings/          user settings (DB8-backed)
     ui/theme/          colours, sizes, type scale (one place)
-    ui/widgets/        reusable views: nav bar, poster card, hero, shelf, buttons, badges
+    ui/widgets/        reusable views: nav bar, poster card, hero, shelf, buttons, badges, the player's
+                       side panel
     ui/dialogs/        plugin dialogs (dialog-protocol.md) drawn with kit widgets
     ui/screens/        one file pair per screen
   tests/               host unit tests, one file per module: test_<module>.cpp
@@ -74,8 +75,8 @@ the comment at the top of each screen names the classes. Known differences:
 - Each link's length and picture size are read as links arrive, as the user's CloudStream fork for
   Fire TV does (LinkDurationProber): the link is opened the way the player would (same transport,
   headers, referer and proxy), which for HLS/DASH reads only the playlists and for a file its header,
-  three at a time, best links first, 20 s at most each. Sources shows them on every link
-  ("1080p … · 22m"); events.log has a "probe:" line per link.
+  three at a time, best links first, 20 s at most each. The Sources tab shows them on every link (a
+  picture size and a length chip); events.log has a "probe:" line per link.
 - The length an episode or movie should be is the plugin's runtime (Episode.runTime, a movie's
   duration), else TMDB's, as in the fork (ExpectedRuntimeLookup): by the TMDB or IMDb id found in
   the link data (CineStream's is JSON with both; the runtime passes it unchanged), else by a TMDB
@@ -95,6 +96,25 @@ the comment at the top of each screen names the classes. Known differences:
   and fits the reference, without waiting for loading to end or for Skip loading ("auto start:").
   A source the player picked that has not started playing 20 s after it was opened is marked failed
   and the next is tried, if there is one ("watchdog:").
+- The player's side panel (the fork's SourcePanel, aebbe482 and after; `ui/widgets/player_panel`,
+  rows from `player/panel_page`): sources, video quality and audio, subtitles and speed are chosen in
+  one panel on the right of the video, which plays on full screen behind it, never paused or dimmed;
+  the control bar hides while it is open. Its tabs are Sources, Quality & audio, Subtitles and Speed;
+  the bar's buttons open the matching tab, and so do the remote's colour keys in that order (red,
+  green, yellow, blue; the fork has S for Sources), the same key closing it again. Left/Right switch
+  tabs, Up/Down move in the list (Up from its top onto the tabs), OK applies a row at once and the
+  panel stays open with the check mark moved, Back closes the panel only. Sources lists every link
+  best first with its picture size (probed, else stated), its length (green when it fits the
+  reference, orange when not), DV/HDR/Atmos and "Starting…", "Playing now", "Failed" or "Not
+  supported (…)"; sources of another length are apart under "Different video" with the length
+  expected, those that cannot play last, and the expected length heads the list. Rows update as links
+  arrive and lengths are read. A source picked there plays from where the playing one was. While
+  links load, the loading screen shows the same list beside it, without tabs (Right goes there from
+  Skip loading, OK plays a source at once); when playback starts from the loading screen the panel
+  stays over the video showing that source starting and closes 1.5 s after the first frame unless a
+  key was pressed in it. The fork's Subtitles tab also groups languages with their versions and offers
+  online search, files, style and encoding; CSWeb's lists what its Subtitles dialog did (Off, the
+  plugin's files, the stream's tracks, Sync, the delay slider opening beside the panel).
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream
@@ -111,13 +131,13 @@ the comment at the top of each screen names the classes. Known differences:
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.
-- Playback speed (the player's Speed button, 0.5x-2x): applied at once while the video plays on, the
-  dialog at the side without dimming it (the fork's c6ab50e1), and kept for the next videos as
+- Playback speed (the panel's Speed tab, 0.5x-2x): applied at once while the video plays on beside
+  the panel, undimmed (the fork's c6ab50e1), and kept for the next videos as
   `playback_speed` per profile (DataStoreHelper.playBackSpeed). Unlike ExoPlayer it is done in the
   app (the kit time-stretches the audio, pitch kept), so a change reloads the decoder (a short gap),
   the sound is stereo while sped up, and a live stream or a speed that would show more than 60 frames
   a second stays at 1x with a toast saying why.
-- Video quality (the player's Quality button, the fork's fde1f267): Auto or one of an HLS/DASH link's
+- Video quality (the panel's Quality & audio tab, the fork's fde1f267): Auto or one of an HLS/DASH link's
   video renditions, largest first, with the one on screen marked; a choice applies while the video
   plays on, from the next segment boundary (a few seconds), for that link only. The list stops at the
   preferred quality setting (quality_pref_key), as ExoPlayer's maximum video size does; a single file
@@ -133,7 +153,13 @@ the comment at the top of each screen names the classes. Known differences:
 
 Scripted runs drive the real app with `WNK_CSWEB_KEYS` (kit `Script`), e.g. under Xvfb with
 `vblank_mode=0 SDL_VIDEODRIVER=x11` so frames are not throttled. SDL text events carry at most 31
-bytes: split typed text into several `text@` steps.
+bytes: split typed text into several `text@` steps. `SDL_VIDEODRIVER=offscreen` needs no X server.
+`<prefix>_SHOT` saves the frame drawn about 60 frames after the last step (a trailing `wait@` needs a
+step after it). `CSWEB_RUNTIME_DIR` points the app at another runtime: a directory whose
+`lib/ld-musl-x86_64.so.1` is a script speaking docs/runtime/service-protocol.md (as
+`tests/fixtures/fake_runtime.py` does for the runtime client's test) lets plugin flows, the player's
+included, run on the host against local media; the app starts it with its own environment (`PATH`,
+`HOME`, `ANDROID_DATA`), so it takes its settings from files.
 
 ## Build
 
