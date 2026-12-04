@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 
 namespace csweb::player {
 
@@ -308,10 +309,16 @@ PanelPage subtitles_page(const SubtitlesInput &in) {
     page.focus = off.key;
 
     if (!in.files.empty()) page.rows.push_back(header("subs.files", "From the provider"));
+    // Several files of one language (CineStream gives four English ones) are told apart by number.
+    std::map<std::string, int> of_lang, nth;
+    for (const auto &f : in.files) of_lang[f.lang]++;
     for (size_t i = 0; i < in.files.size(); i++) {
         PanelRow r;
         r.key = "subs.file." + std::to_string(i);
-        r.title = in.files[i].lang.empty() ? "Subtitle " + std::to_string(i + 1) : in.files[i].lang;
+        const std::string &lang = in.files[i].lang;
+        r.title = lang.empty() ? "Subtitle " + std::to_string(i + 1)
+                  : of_lang[lang] > 1 ? lang + " " + std::to_string(++nth[lang])
+                                      : lang;
         if (static_cast<int>(i) == in.file_loading) {
             r.detail = "Loading\xE2\x80\xA6";
             r.busy = true;

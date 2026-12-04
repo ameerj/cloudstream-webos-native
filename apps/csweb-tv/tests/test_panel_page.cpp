@@ -244,6 +244,18 @@ TEST("subtitles: off, the provider's files, the video's tracks, then sync; the o
     p = subtitles_page(in);
     CHECK(find(p, "subs.file.0")->mark == PanelRow::Mark::Check && find(p, "subs.track.3")->mark == PanelRow::Mark::None);
 }
+TEST("subtitles: several files of one language are numbered") {
+    SubtitlesInput in;
+    for (const char *lang : {"English", "Arabic", "English", "German", "English"})
+        in.files.push_back(csweb::runtime::Subtitle{lang, "https://example.com/s.vtt", {}});
+    in.file_shown = 2;
+    const PanelPage p = subtitles_page(in);
+    CHECK_EQ(find(p, "subs.file.0")->title, std::string("English 1"));
+    CHECK_EQ(find(p, "subs.file.1")->title, std::string("Arabic"));
+    CHECK_EQ(find(p, "subs.file.2")->title, std::string("English 2"));
+    CHECK_EQ(find(p, "subs.file.4")->title, std::string("English 3"));
+    CHECK_EQ(p.context, std::string("Showing English 2"));
+}
 TEST("speed: the choices with the one in force checked, and a refused one says why") {
     const PanelPage p = speed_page(1.25, 2.0, "a live stream plays at 1x");
     REQUIRE(find(p, "speed.1.25x") != nullptr);
