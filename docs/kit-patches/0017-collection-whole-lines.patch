@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 08:10:33 -0500
+Subject: [PATCH] UI: a collection scrolls by whole lines, never cutting the
+ line at its start edge
+
+A collection kept the focused cell visible with half of the next line showing on the side it moved
+to, and that half line was also kept on the other side: going back along a rail, the cell before the
+focused one stayed cut in half at the start edge, title and all, also where the whole rail start fit
+on screen (focused second card of five: half of the first card instead of all of it). Scrolling now
+stops at line edges, forwards at the next one and backwards at the one before, so the cell at the
+start edge is always whole and going back shows the cell before the focused one whole. Only the end
+of the content, where the last line stands against the far edge, can leave a part of a line at the
+start.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ tests/unit/test_ui.cpp           | 29 +++++++++++++++++++++++++++++
+ ui/include/wnk/ui/collection.hpp |  3 ++-
+ ui/src/collection.cpp            |  8 ++++++--
+ 3 files changed, 37 insertions(+), 3 deletions(-)
+
+diff --git a/tests/unit/test_ui.cpp b/tests/unit/test_ui.cpp
+index 6bd66bb..bbdd980 100644
+--- a/tests/unit/test_ui.cpp
++++ b/tests/unit/test_ui.cpp
+@@ -724,6 +724,35 @@ TEST("collection: horizontal rails keep their own position (row memory)") {
+     CHECK_EQ(rails[0]->focused_index(), size_t{7});
+ }
+ 
++TEST("collection: a scrolled rail starts with a whole cell, the one before the focused cell going back") {
++    Env env;
++    auto &rail = env.ui.root().add<CollectionView>(Axis::Horizontal, 1, Size{200, 300}, 20);  // lines of 220
++    rail.set_width(Dim::fixed(1200));  // 1168 inside its padding: 5.3 cells
++    rail.set_items(12, [](Ui &, size_t i) { return std::make_unique<Button>(std::to_string(i)); });
++    env.frame();
++    env.ui.focus_within(&rail);
++    auto whole_at_start = [&] {
++        const float s = rail.scroll_target();
++        return std::fmod(s, 220.0f) == 0.0f || s == 12 * 220.0f - 20 - 1168;  // a line's edge, or the end
++    };
++    for (int i = 0; i < 11; ++i) {
++        env.press(Action::Right);
++        CHECK(whole_at_start());
++    }
++    CHECK_EQ(rail.focused_index(), size_t{11});
++    for (int i = 0; i < 7; ++i) {
++        env.press(Action::Left);
++        CHECK(whole_at_start());
++    }
++    CHECK_EQ(rail.focused_index(), size_t{4});
++    CHECK_EQ(rail.scroll_target(), 3 * 220.0f);  // the cell before the focused one whole, not half of it
++    env.press(Action::Left);
++    env.press(Action::Left);
++    env.press(Action::Left);
++    CHECK_EQ(rail.focused_index(), size_t{1});
++    CHECK_EQ(rail.scroll_target(), 0.0f);  // back at the start: the first cell whole
++}
++
+ // ---- images and misc ------------------------------------------------------------------------------
+ 
+ namespace {
+diff --git a/ui/include/wnk/ui/collection.hpp b/ui/include/wnk/ui/collection.hpp
+index 811e4a9..8afa44f 100644
+--- a/ui/include/wnk/ui/collection.hpp
++++ b/ui/include/wnk/ui/collection.hpp
+@@ -7,7 +7,8 @@
+ // the same as a 20-item one. Arrows inside the collection are handled here by index, so moving
+ // never depends on whether the next cell has been created yet; at an edge the arrow is left
+ // unhandled and geometric focus takes over (e.g. Left from the first column to a sidebar). The view
+-// scrolls smoothly to keep the focused cell visible with a little of the next one showing.
++// scrolls smoothly to keep the focused cell visible with a little of the next one showing, by whole
++// lines: the line at the start edge is never cut (except at the end of the content).
+ //
+ //   vertical, columns = 1   → a list           vertical, columns = 6 → a poster grid
+ //   horizontal, rows = 1    → a rail/row        (cells flow along the axis, wrapping across)
+diff --git a/ui/src/collection.cpp b/ui/src/collection.cpp
+index cc4e39c..761acb8 100644
+--- a/ui/src/collection.cpp
++++ b/ui/src/collection.cpp
+@@ -140,8 +140,12 @@ void CollectionView::ensure_visible(size_t index, bool animate) {
+     const float peek = le * 0.5f;  // show part of the next line so the user sees there is more
+     float s = scroll_.target;
+     if (vp >= cell_main + 2 * peek) {
+-        if (end + peek > s + vp) s = end + peek - vp;
+-        if (start - peek < s) s = start - peek;
++        // Scrolled lines start at a line's edge, so no cell is cut at the start edge (only at the end
++        // of the content, where the last line is drawn whole against the far edge): forwards to the
++        // next line edge, backwards to the previous one, which shows the line before the focused one
++        // whole instead of half of it.
++        if (end + peek > s + vp) s = std::ceil((end + peek - vp) / le) * le;
++        if (start - peek < s) s = std::floor((start - peek) / le) * le;
+     } else {
+         s = start;
+     }
