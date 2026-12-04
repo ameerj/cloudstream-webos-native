@@ -23,4 +23,9 @@ std::string catalog_url(const std::string &key);
 // nullopt when the answer is not a JSON object (the lookup failed).
 std::optional<int> year_from_catalog(const std::string &key, const std::string &body);
 
+// The key of a card with no catalog id, whose own plugin is asked (its details' year): "plugin:" and
+// a hash of the provider and url, short enough to keep thousands.
+std::string plugin_key(const std::string &provider, const std::string &url);
+inline bool is_plugin_key(const std::string &key) { return key.compare(0, 7, "plugin:") == 0; }
+
 }  // namespace csweb::search

@@ -25,6 +25,18 @@ TEST("urls without a catalog id have no key (their plugin is asked instead)") {
     CHECK(catalog_key("").empty());
 }
 
+TEST("a card asking its plugin is keyed by provider and url") {
+    const std::string url = "https://net52.cc/post?id=82662593&ott=nf";
+    const std::string k = plugin_key("NetMirror", url);
+    CHECK(is_plugin_key(k));
+    CHECK_EQ(k, plugin_key("NetMirror", url));
+    CHECK(k != plugin_key("NetMirror", url + "0"));
+    CHECK(k != plugin_key("Other", url));
+    CHECK(k.size() < 30);  // thousands are stored
+    CHECK(!is_plugin_key("tmdb:movie:603"));
+    CHECK(catalog_url(k).empty());
+}
+
 TEST("each catalog is asked for its one entry") {
     CHECK_EQ(catalog_url("tmdb:movie:603"),
              std::string("https://api.themoviedb.org/3/movie/603?api_key=e6333b32409e02a4a6eba6fb7ff866bb"));

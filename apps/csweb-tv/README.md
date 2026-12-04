@@ -74,7 +74,10 @@ the comment at the top of each screen names the classes. Known differences:
   TMDB ids from TMDB, IMDb ids from TMDB's find, Kitsu ids from the Kitsu API, Simkl urls from Simkl
   (CineStream's cards carry these ids); at most 3 lookups at once, cards on screen first. What they
   learn, also that a title has no year, is kept in DB8 (blob "card-years", the newest 5000 titles), so
-  a later launch asks nothing twice; a failed lookup is retried after 10 minutes.
+  a later launch asks nothing twice; a failed lookup is retried after 10 minutes. Cards with neither a
+  year nor a catalog id ask their own plugin for the title's details and use its year (the fork
+  scraped NetMirror's site instead); only for cards on screen while the runtime is otherwise idle,
+  cancelled when the card leaves the screen or another runtime request starts.
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.

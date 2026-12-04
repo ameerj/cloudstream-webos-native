@@ -153,6 +153,8 @@ void Application::on_start(wnk::app::Context &ctx) {
     year_deps.kv = ctx.store();
     year_deps.pool = &ctx.pool();
     year_deps.main = &ctx.dispatcher();
+    year_deps.runtime = runtime_.get();
+    year_deps.has_provider = [this](const std::string &name) { return plugins_ && plugins_->provider(name) != nullptr; };
     card_years_ = std::make_unique<search::CardYears>(year_deps);
     services_.card_years = card_years_.get();
 
@@ -217,6 +219,7 @@ void Application::on_start(wnk::app::Context &ctx) {
 }
 
 void Application::on_frame(wnk::app::Context &ctx, float dt) {
+    if (card_years_) card_years_->tick();
     since_data_save_s_ += dt;
     if (since_data_save_s_ < 300) return;
     since_data_save_s_ = 0;
@@ -305,6 +308,9 @@ void Application::on_stop(wnk::app::Context &ctx) {
         nav_ = nullptr;
         screens.reset();
     }
+    // Before the runtime stops: its open year lookups would end as failures and be remembered so.
+    services_.card_years = nullptr;
+    card_years_.reset();
     if (runtime_) runtime_->stop();
     if (plugin_data_) plugin_data_->save_now();
 }

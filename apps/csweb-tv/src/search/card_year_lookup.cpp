@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "search/card_year_lookup.hpp"
 
+#include "core/sha256.hpp"
 #include "search/tmdb.hpp"
 
 #include <nlohmann/json.hpp>
@@ -102,6 +103,10 @@ std::optional<int> year_from_catalog(const std::string &key, const std::string &
         date = text(j, "year");
     }
     return year_of(date);
+}
+
+std::string plugin_key(const std::string &provider, const std::string &url) {
+    return "plugin:" + core::Sha256::hex(provider + "\n" + url).substr(0, 20);
 }
 
 }  // namespace csweb::search

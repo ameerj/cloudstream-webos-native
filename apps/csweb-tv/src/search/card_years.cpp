@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "search/card_years.hpp"
 
+#include "core/guard.hpp"
+#include "runtime/runtime_types.hpp"
 #include "search/card_year_lookup.hpp"
 
 #include "wnk/log.hpp"
@@ -57,7 +59,10 @@ void CardYears::Watch::reset() {
 
 CardYears::CardYears(Deps deps) : deps_(deps) { load(); }
 
-CardYears::~CardYears() { cancel_.cancel(); }
+CardYears::~CardYears() {
+    save();  // what was learnt since the lookups were last idle
+    cancel_.cancel();
+}
 
 void CardYears::load() {
     if (deps_.kv == nullptr || deps_.pool == nullptr || deps_.main == nullptr) {
@@ -113,7 +118,10 @@ const std::string &CardYears::key_for(const std::string &provider, const std::st
     auto it = keys_.find(id);
     if (it != keys_.end()) return it->second;
     if (keys_.size() >= kMaxKeys) keys_.clear();
-    return keys_.emplace(id, catalog_key(url)).first->second;
+    std::string key = catalog_key(url);
+    // No catalog id: the card's own plugin knows its year.
+    if (key.empty() && deps_.runtime != nullptr && !provider.empty() && !url.empty()) key = plugin_key(provider, url);
+    return keys_.emplace(id, std::move(key)).first->second;
 }
 
 CardYears::Watch CardYears::watch(const std::string &provider, const std::string &url, OnYear on_year, Shown shown) {
@@ -121,7 +129,7 @@ CardYears::Watch CardYears::watch(const std::string &provider, const std::string
     if (key.empty() || !on_year) return {};
     const uint64_t id = next_id_++;
     Waiter &w = waiters_[id];
-    w = Waiter{key, std::move(on_year), std::move(shown)};
+    w = Waiter{key, provider, url, std::move(on_year), std::move(shown)};
     by_key_.emplace(key, id);
     if (const auto year = cache_.year(key)) {
         if (*year > 0) w.on_year(*year);
@@ -144,17 +152,28 @@ void CardYears::unwatch(uint64_t id) {
     waiters_.erase(it);
 }
 
-bool CardYears::any_shown(const std::string &key) const {
+bool CardYears::any_shown(const std::string &key) const { return shown_waiter(key) != nullptr; }
+
+const CardYears::Waiter *CardYears::shown_waiter(const std::string &key) const {
     auto range = by_key_.equal_range(key);
     for (auto k = range.first; k != range.second; ++k) {
         auto w = waiters_.find(k->second);
-        if (w != waiters_.end() && (!w->second.shown || w->second.shown())) return true;
+        if (w != waiters_.end() && (!w->second.shown || w->second.shown())) return &w->second;
     }
-    return false;
+    return nullptr;
 }
 
 void CardYears::request(const std::string &key) {
-    if (deps_.http == nullptr || running_.count(key) != 0 || cache_.failed_recently(key, wall_ms())) return;
+    if (cache_.failed_recently(key, wall_ms())) return;
+    if (is_plugin_key(key)) {
+        if (plugin_running_.count(key) != 0) return;
+        auto it = std::find(plugin_pending_.begin(), plugin_pending_.end(), key);
+        if (it != plugin_pending_.end()) plugin_pending_.erase(it);
+        plugin_pending_.push_back(key);  // started by pump() once the runtime is idle
+        pump();
+        return;
+    }
+    if (deps_.http == nullptr || running_.count(key) != 0) return;
     auto it = std::find(pending_.begin(), pending_.end(), key);
     if (it != pending_.end()) pending_.erase(it);
     pending_.push_back(key);  // shown again: the newest
@@ -163,7 +182,7 @@ void CardYears::request(const std::string &key) {
 
 void CardYears::pump() {
     if (!loaded_) return;  // the store may know them
-    while (running_.size() < kMaxParallel && !pending_.empty()) {
+    while (running() < kMaxParallel && !pending_.empty()) {
         // The newest key a card on screen waits for, else the newest (its card was shown last).
         auto pick = std::prev(pending_.end());
         for (auto it = pending_.rbegin(); it != pending_.rend(); ++it) {
@@ -184,10 +203,90 @@ void CardYears::pump() {
             ++failed_;
         }
     }
-    if (running_.empty() && pending_.empty() && dirty_) {
+    pump_plugins();
+    if (running() == 0 && pending_.empty() && dirty_) {
         WNK_LOGI(kCat, "years: lookups idle, %zu known (%d looked up, %d failed)", cache_.size(), looked_up_, failed_);
         save();
     }
+}
+
+bool CardYears::runtime_idle() const {
+    return deps_.runtime != nullptr && deps_.runtime->state() == runtime::RuntimeClient::State::Ready &&
+           deps_.runtime->open_requests() <= plugin_running_.size();
+}
+
+void CardYears::pump_plugins() {
+    // After the catalog lookups (they take the free slots first), and only while the runtime has
+    // nothing else to do.
+    if (plugin_pending_.empty() || !pending_.empty() || !runtime_idle()) return;
+    for (auto it = plugin_pending_.end(); it != plugin_pending_.begin() && running() < kMaxParallel;) {
+        --it;  // newest first
+        const std::string key = *it;
+        if (!waited_for(key) || cache_.year(key) || cache_.failed_recently(key, wall_ms())) {
+            it = plugin_pending_.erase(it);  // no card left (asked again when one is created), or known
+            if (cache_.year(key)) deliver(key);
+            continue;
+        }
+        const Waiter *card = shown_waiter(key);
+        if (card == nullptr) continue;  // not on screen: waits
+        if (deps_.has_provider && !deps_.has_provider(card->provider)) continue;  // its plugin is not loaded (yet)
+        const Waiter target = *card;
+        it = plugin_pending_.erase(it);
+        if (!look_up_plugin(key, target)) break;
+    }
+}
+
+bool CardYears::look_up_plugin(const std::string &key, const Waiter &card) {
+    auto year = std::make_shared<int>(-1);  // from the details event; -1 until one comes
+    const auto start = std::chrono::steady_clock::now();
+    // limit 0: no episodes, only the details; a slow site does not hold a runtime worker long.
+    const auto id = deps_.runtime->request(
+        {{"op", "details"}, {"provider", card.provider}, {"url", card.url}, {"limit", 0}, {"timeout", 20}},
+        [year](const nlohmann::json &e) {
+            if (e.value("event", "") == "details") *year = std::max(0, runtime::parse_details(e).year);
+        },
+        core::guarded(life_.weak(), [this, key, year, start, provider = card.provider](bool, const std::string &error) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            WNK_LOGD(kCat, "years: %s's details -> %s (%lld ms)", provider.c_str(),
+                     *year >= 0 ? std::to_string(*year).c_str() : error.c_str(), static_cast<long long>(ms));
+            finish_plugin(key, *year, error);
+        }));
+    if (id == 0) return false;
+    plugin_running_[key] = PluginLookup{id, false};
+    return true;
+}
+
+void CardYears::finish_plugin(const std::string &key, int year, const std::string &) {
+    auto it = plugin_running_.find(key);
+    const bool cancelled = it != plugin_running_.end() && it->second.cancelled;
+    if (it != plugin_running_.end()) plugin_running_.erase(it);
+    if (year >= 0) {
+        // The details came (a request that ended early, or was cancelled after them, still told the year).
+        dirty_ = true;
+        cache_.put(key, year);
+        ++looked_up_;
+        deliver(key);
+    } else if (cancelled) {
+        if (waited_for(key)) plugin_pending_.push_front(key);  // asked again later, after newer cards
+    } else {
+        dirty_ = true;
+        cache_.failed(key, wall_ms());
+        ++failed_;
+    }
+    pump();
+}
+
+void CardYears::tick() {
+    if (!plugin_running_.empty()) {
+        // Another request (the viewer's, a screen's) is waiting or running: make room for it.
+        const bool others = deps_.runtime->open_requests() > plugin_running_.size();
+        for (auto &[key, lookup] : plugin_running_) {
+            if (lookup.cancelled || (!others && any_shown(key))) continue;
+            lookup.cancelled = true;
+            deps_.runtime->cancel(lookup.id);
+        }
+    }
+    if (!plugin_pending_.empty()) pump();
 }
 
 bool CardYears::look_up(const std::string &key) {
