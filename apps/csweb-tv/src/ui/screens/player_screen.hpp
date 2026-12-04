@@ -20,7 +20,8 @@
 //   - subtitles in the chosen language turn on by themselves (autoSelectSubtitles), can be delayed
 //     or advanced (subtitle offset), and use the size and style from Settings;
 //   - Left/Right seek by the times set for controls shown and hidden (FullScreenPlayer); OK pauses
-//     and resumes with the controls hidden or on the progress bar;
+//     and resumes with the controls hidden or on the progress bar; Up on the progress bar (the top
+//     of the controls) and Down on the buttons close the controls;
 //   - Episodes lists the episodes this one is among, the current one focused (showEpisodesOverlay).
 // Playback is the kit's: PlaybackController with the TV's decoder under a transparent UI.
 #pragma once
@@ -200,6 +201,7 @@ class PlayerScreen : public wnk::ui::Screen {
     PillButton *pause_ = nullptr;
     wnk::ui::Spinner *spinner_ = nullptr;
     double last_input_ms_ = 0;
+    bool controls_dismissed_ = false;        // Up on the progress bar closed them: hidden until a key
     bool was_playing_ = false;               // the previous frame's state was Playing
     wnk::ui::Row *buttons_row_ = nullptr;     // the bar's bottom row: Down there hides the bar
     // The side panel, and the bar button focus goes back to when it closes.

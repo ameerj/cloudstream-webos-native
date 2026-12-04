@@ -919,6 +919,7 @@ void PlayerScreen::populate_quality_badges(const runtime::Link &link, const wnk:
 }
 
 void PlayerScreen::show_controls() {
+    controls_dismissed_ = false;
     if (Ui *u = this->ui()) last_input_ms_ = u->now_ms();
 }
 
@@ -948,6 +949,13 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     if (!panel && !hidden && e.action == Action::Down && buttons_row_ != nullptr && ui.focused() != nullptr &&
         buttons_row_->is_ancestor_of(ui.focused())) {
         last_input_ms_ = ui.now_ms() - kControlsHideMs;
+        return true;
+    }
+    // Up on the progress bar, the top of the controls, closes them, also while paused (the bar is
+    // kept up then); the next key brings them back.
+    if (!panel && !hidden && e.action == Action::Up && ui.focused() == progress_) {
+        last_input_ms_ = ui.now_ms() - kControlsHideMs;
+        controls_dismissed_ = true;
         return true;
     }
     if (!panel) show_controls();
@@ -1113,8 +1121,9 @@ void PlayerScreen::update(Ui &ui, float dt) {
     const bool playing = s.state == PlayState::Playing;
     if (playing && !was_playing_) last_input_ms_ = ui.now_ms();
     was_playing_ = playing;
-    const bool keep = s.state == PlayState::Paused || s.state == PlayState::Ended || s.state == PlayState::Error ||
-                      s.state == PlayState::Stopped || ui.top_dialog() != nullptr || progress_->scrubbing();
+    const bool keep = !controls_dismissed_ &&
+                      (s.state == PlayState::Paused || s.state == PlayState::Ended || s.state == PlayState::Error ||
+                       s.state == PlayState::Stopped || ui.top_dialog() != nullptr || progress_->scrubbing());
     const bool visible = !panel_->shown() && (keep || ui.now_ms() - last_input_ms_ < kControlsHideMs);
     progress_->set_active(visible);
     bar_->set_opacity(visible ? 1.0f : 0.0f);
