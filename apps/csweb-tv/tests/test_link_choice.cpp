@@ -87,6 +87,13 @@ TEST("a picked link of another length is replaced by one that fits") {
     CHECK(!shown.replacement_for(0).has_value());  // hiding is off
 }
 
+TEST("playback may start early once a usable link is known to fit") {
+    CHECK(LinkChoice({unknown(true), known(22)}, {0, 1}, expecting(22)).auto_start_ready());
+    CHECK(!LinkChoice({unknown(true), failed(22)}, {0, 1}, expecting(22)).auto_start_ready());
+    CHECK(!LinkChoice({known(45), known(22)}, {0, 1}, ChoiceOptions{}).auto_start_ready());  // no majority, no runtime
+    CHECK(LinkChoice({known(45), known(22), known(21)}, {0, 1, 2}, ChoiceOptions{}).auto_start_ready());
+}
+
 TEST("the first pick waits for the lengths of the links ranked above the first that fits") {
     LinkChoice c({unknown(true), unknown(false), unknown(true), known(22), unknown(true)}, {0, 1, 2, 3, 4}, expecting(22));
     CHECK(c.worth_waiting_for() == (std::vector<size_t>{0, 2}));

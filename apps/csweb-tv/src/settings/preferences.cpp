@@ -282,6 +282,10 @@ bool hide_wrong_duration_sources(const SettingsStore &s) {
     return s.get_bool(kHideWrongDuration, true);
 }
 
+bool auto_start_matching_source(const SettingsStore &s) {
+    return s.get_bool(kAutoStartMatching, true);
+}
+
 const std::vector<Language> &subtitle_languages() {
     static const std::vector<Language> v = [] {
         std::vector<Language> out = {{"", "None"}};

@@ -102,6 +102,12 @@ std::vector<size_t> LinkChoice::worth_waiting_for() const {
     return out;
 }
 
+bool LinkChoice::auto_start_ready() const {
+    if (reference_ms_ <= 0) return false;
+    const std::vector<size_t> links = usable();
+    return std::any_of(links.begin(), links.end(), [this](size_t i) { return fits(i); });
+}
+
 const char *why_text(LinkChoice::Why why) {
     switch (why) {
         case LinkChoice::Why::Fits: return "its length fits";

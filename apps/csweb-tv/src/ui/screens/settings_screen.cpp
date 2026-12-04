@@ -207,6 +207,12 @@ SettingsScreen::SettingsScreen(app::Services &s) : Screen("Settings"), s_(s) {
                        "(another episode, a movie, a trailer) move to \"Different video\" in Sources and are not "
                        "played by themselves")
       .name = "settings.hide_wrong_duration";
+    list.add<Toggle>("Start once a source of the right length is found", settings::auto_start_matching_source(*st),
+                     [st](Ui &, bool on) { st->set(settings::kAutoStartMatching, on); })
+        .set_description("Playback starts as soon as a source can be read and is as long as expected, without waiting "
+                         "for the other sources or for Skip loading. A source picked this way that does not start "
+                         "within 20 seconds is replaced by the next")
+        .name = "settings.auto_start";
     list.add<Choice>("Seek time with controls shown", seek_options(), seek_index(st->get_int(settings::kSeekOn, 10)),
                      [st](Ui &, int i) { st->set(settings::kSeekOn, kSeekValues[i]); })
         .name = "settings.seek_on";

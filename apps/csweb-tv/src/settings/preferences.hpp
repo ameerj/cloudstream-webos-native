@@ -43,6 +43,9 @@ inline constexpr const char *kPreferDolbyAtmos = "csweb_prefer_dolby_atmos";    
 // The CloudStream fork for Fire TV's HideWrongDurationSources: once a source is as long as expected,
 // sources of another length are moved to "Different video" and not played by themselves (on by default).
 inline constexpr const char *kHideWrongDuration = "csweb_hide_wrong_duration_sources";
+// The fork's AutoSkipLoading: playback starts once a source's video could be read and is as long as
+// expected, and a source the player picked that does not start within 20 s is replaced (on by default).
+inline constexpr const char *kAutoStartMatching = "csweb_auto_start_matching_source";
 inline constexpr const char *kDns = "dns_key";  // DNS over HTTPS (SettingsGeneral), CloudStream's dns_pref_values
 
 // CloudStream's "DNS over HTTPS" choices (arrays dns_pref / dns_pref_values; 3, OpenDNS, is unused).
@@ -105,6 +108,7 @@ int preferred_max_height(const SettingsStore &s);
 bool prefer_dolby_vision(const SettingsStore &s);
 bool prefer_dolby_atmos(const SettingsStore &s);
 bool hide_wrong_duration_sources(const SettingsStore &s);
+bool auto_start_matching_source(const SettingsStore &s);
 
 // Subtitle languages offered for auto-select: IETF tag and English name. The first entry is "None" ("").
 struct Language {

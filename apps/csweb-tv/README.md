@@ -86,6 +86,11 @@ the comment at the top of each screen names the classes. Known differences:
   lengths of better ranked sources. A source the player picked that turns out to be of another
   length is replaced by one that fits (at most twice), from where the episode resumed; sources the
   viewer picks are left alone. Logged as "sources:", "start:", "next:" and "switch:".
+- Auto start (Settings → Player → "Start once a source of the right length is found", on by
+  default; the fork's AutoSkipLoading): playback starts as soon as a source's video could be read
+  and fits the reference, without waiting for loading to end or for Skip loading ("auto start:").
+  A source the player picked that has not started playing 20 s after it was opened is marked failed
+  and the next is tried, if there is one ("watchdog:").
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream
