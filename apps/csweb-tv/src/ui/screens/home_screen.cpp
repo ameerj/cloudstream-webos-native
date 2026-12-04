@@ -198,6 +198,10 @@ HomeScreen::HomeScreen(app::Services &s) : Screen("Home"), s_(s) {
     provider_button_->set_frosted(true);
     clock_ = &top_->right().add<Label>("");
     clock_->set_bold(true);
+    // Beside the Source button, on its centre line and clear of it: stretched to the bar's height the
+    // time stood at the top, against the button's corner.
+    clock_->set_align(Align::Center, Align::Center);
+    top_->right().set_gap(32);
 
     plugins_sub_ = s_.plugins_changed.subscribe([this] {
         if (Ui *u = ui()) refresh(*u);
