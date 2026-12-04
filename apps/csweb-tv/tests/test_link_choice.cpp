@@ -13,6 +13,7 @@ int64_t min(int m) { return m * 60'000LL; }
 LinkState known(int minutes) { return LinkState{true, min(minutes), false}; }
 LinkState unknown(bool pending = false) { return LinkState{true, 0, pending}; }
 LinkState failed(int minutes = 0) { return LinkState{false, min(minutes), false}; }
+LinkState castle(int minutes = 0) { return LinkState{true, min(minutes), false, true}; }
 
 ChoiceOptions expecting(int minutes, bool hide = true) {
     ChoiceOptions o;
@@ -101,4 +102,30 @@ TEST("the first pick waits for the lengths of the links ranked above the first t
     std::vector<LinkState> eight(8, unknown(true));
     LinkChoice none(eight, {7, 6, 5, 4, 3, 2, 1, 0}, expecting(22));
     CHECK(none.worth_waiting_for() == (std::vector<size_t>{7, 6, 5, 4, 3, 2}));
+}
+
+TEST("last-resort links are picked only when nothing else is left") {
+    // Skip loading pressed with Castle and Wootly found, no length known yet (the failing TV run).
+    LinkChoice skip({castle(), unknown(true)}, {0, 1}, expecting(22));
+    CHECK_EQ(skip.start()->index, size_t(1));
+    // Even when Castle fits and is ranked first, another link is preferred.
+    LinkChoice fits({castle(22), unknown(), known(22)}, {0, 1, 2}, expecting(22));
+    CHECK_EQ(fits.start()->index, size_t(2));
+    LinkChoice none_fit({castle(22), unknown()}, {0, 1}, expecting(22));
+    CHECK_EQ(none_fit.start()->index, size_t(1));
+    CHECK(none_fit.start()->why == LinkChoice::Why::Best);
+    // Only Castle left.
+    LinkChoice alone({castle(45), failed()}, {1, 0}, expecting(22));
+    CHECK_EQ(alone.start()->index, size_t(0));
+    CHECK_EQ(alone.next_after(1)->index, size_t(0));
+    LinkChoice next({unknown(), castle(), unknown()}, {0, 1, 2}, expecting(22));
+    CHECK_EQ(next.next_after(0)->index, size_t(2));
+}
+
+TEST("a last-resort link never starts playback early") {
+    CHECK(!LinkChoice({castle(22), unknown(true)}, {0, 1}, expecting(22)).auto_start_ready());
+    CHECK(LinkChoice({castle(22), known(21)}, {0, 1}, expecting(22)).auto_start_ready());
+    // Switching away from a wrong link prefers a fitting link that is not a last resort.
+    LinkChoice c({known(45), castle(22), known(22)}, {0, 1, 2}, expecting(22));
+    CHECK_EQ(c.replacement_for(0).value_or(99), size_t(2));
 }

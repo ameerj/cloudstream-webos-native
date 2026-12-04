@@ -40,6 +40,21 @@ TEST("sort_best_first_stable") {
     CHECK_EQ(order[3], size_t(2));
 }
 
+TEST("Castle is a last resort: ranked after the rest") {
+    // Bob's Burgers S1E1 on CineStream: Castle arrived first, Wootly next, both of unknown quality.
+    Link castle = link("Castle Auto (USE VLC)", 400, "M3U8", "https://img1.hscow.com/hls/x/index.m3u8");
+    castle.source = "Castle";
+    Link wootly = link("Levidia [Wootly]", 400);
+    wootly.source = "Wootly";
+    CHECK_EQ(source_priority(castle), -10);
+    CHECK(is_last_resort(castle));
+    CHECK(!is_last_resort(wootly));
+    CHECK_EQ(link_priority(castle), 4 - 10);
+    auto order = sort_links({castle, wootly, link("p", 360)});
+    CHECK_EQ(order[0], size_t(1));
+    CHECK_EQ(order[2], size_t(0));
+}
+
 TEST("dolby_tag_detection") {
     CHECK(is_dolby_vision(link("Movie 4K DV", 2160)));
     CHECK(is_dolby_vision(link("Movie 4K DoVi HDR", 2160)));

@@ -66,7 +66,11 @@ the comment at the top of each screen names the classes. Known differences:
   media-type chips and puts pinned providers first.
 - Links are ordered with CloudStream's default quality profile; per-profile priorities, hidden
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
-  play (CloudStream's torrent server is not available).
+  play (CloudStream's torrent server is not available). As in the fork, some sources have a
+  built-in source priority: Castle (CineStream), which looks titles up by name and nearly always
+  plays another video, is -10, so it ranks last and is a "last resort": never picked by the player
+  itself (first pick, Skip loading, next link, auto start) while another usable link is left
+  ("last resort, not picked:" in the "start:" line).
 - Each link's length and picture size are read as links arrive, as the user's CloudStream fork for
   Fire TV does (LinkDurationProber): the link is opened the way the player would (same transport,
   headers, referer and proxy), which for HLS/DASH reads only the playlists and for a file its header,

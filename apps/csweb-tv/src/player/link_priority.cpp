@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <strings.h>
+#include <utility>
 
 namespace csweb::player {
 
@@ -186,8 +187,18 @@ VideoQualityInfo detect_quality_info(const runtime::Link &link,
     return info;
 }
 
+int source_priority(const runtime::Link &link) {
+    static const std::pair<const char *, int> kBuiltIn[] = {{"Castle", -10}};
+    for (const auto &[name, priority] : kBuiltIn) {
+        if (link.source == name) return priority;
+    }
+    return kDefaultSourcePriority;
+}
+
+bool is_last_resort(const runtime::Link &link) { return source_priority(link) < 0; }
+
 int link_priority(const runtime::Link &link, const LinkPreferences &prefs) {
-    int p = quality_priority(link.quality) + kDefaultSourcePriority;
+    int p = quality_priority(link.quality) + source_priority(link);
     if (prefs.prefer_dolby_vision && prefs.device_dolby_vision && is_dolby_vision(link)) p += 2;
     if (prefs.prefer_dolby_atmos && prefs.device_dolby_atmos && is_dolby_atmos(link)) p += 1;
     return p;

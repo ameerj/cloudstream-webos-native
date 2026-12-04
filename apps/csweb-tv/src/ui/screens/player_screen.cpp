@@ -300,6 +300,7 @@ player::LinkChoice PlayerScreen::link_choice() const {
         states[i].usable = player::playable(links_[i]) && !errored_.count(i);
         states[i].duration_ms = p.duration_ms;
         states[i].pending = player::probeable(links_[i]) && !p.finished();
+        states[i].last_resort = player::is_last_resort(links_[i]);
     }
     player::ChoiceOptions o;
     o.hide_wrong = settings::hide_wrong_duration_sources(*s_.settings);
@@ -343,19 +344,27 @@ void PlayerScreen::log_pick(const char *what, const player::LinkChoice &choice, 
         const std::string d = player::duration_label(probes_.at(i).duration_ms);
         return d.empty() ? std::string("unknown") : d;
     };
-    std::string passed;
+    std::string passed, last_resort;
+    bool before_pick = true;
     for (size_t i : player::sort_links(links_, link_preferences())) {
-        if (i == pick.index) break;
-        if (!player::playable(links_[i]) || (i == current_ && std::string(what) == "next")) continue;
+        if (i == pick.index) before_pick = false;
+        if (i == pick.index || !player::playable(links_[i]) || (i == current_ && std::string(what) == "next")) continue;
+        // Last-resort links rank last (source priority -10) and are left out while another is usable.
+        if (player::is_last_resort(links_[i]) && !errored_.count(i)) {
+            last_resort += (last_resort.empty() ? "" : ", ") + std::to_string(i) + " " + links_[i].name;
+            continue;
+        }
+        if (!before_pick) continue;
         std::string why = errored_.count(i) ? "failed"
                           : choice.differs(i) ? "different video, " + length(i)
                                               : "length " + length(i);
         passed += (passed.empty() ? "" : ", ") + std::to_string(i) + " " + links_[i].name + " (" + why + ")";
     }
+    if (player::is_last_resort(links_[pick.index])) passed += std::string(passed.empty() ? "" : ", ") + "nothing but last resorts left";
     const std::string ref = choice.reference_ms() > 0 ? player::duration_label(choice.reference_ms()) : "none";
-    WNK_LOGI(kCat, "%s: link %zu %s (%s; length %s, reference %s)%s%s", what, pick.index, links_[pick.index].name.c_str(),
+    WNK_LOGI(kCat, "%s: link %zu %s (%s; length %s, reference %s)%s%s%s%s", what, pick.index, links_[pick.index].name.c_str(),
              player::why_text(pick.why), length(pick.index).c_str(), ref.c_str(), passed.empty() ? "" : "; passed over: ",
-             passed.c_str());
+             passed.c_str(), last_resort.empty() ? "" : "; last resort, not picked: ", last_resort.c_str());
 }
 
 void PlayerScreen::check_sources(Ui &ui) {
