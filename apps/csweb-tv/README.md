@@ -136,7 +136,8 @@ the comment at the top of each screen names the classes. Known differences:
   blur): TMDB images at the smallest TMDB width at least as wide as the view, wsrv.nl images with
   `w`/`h` of the view rounded up to 60 px, `fit=inside` and no enlargement (up to 1280 px; full-screen
   backdrops keep the source size). Plugins link full-size artwork (TMDB `original`, wsrv.nl without a
-  size), which the app used to download whole and then shrink.
+  size), which the app used to download whole and then shrink. A picture that cannot be had (404, 410 or
+  another 4xx, not an image, too large) is not asked for again until the app restarts.
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.
