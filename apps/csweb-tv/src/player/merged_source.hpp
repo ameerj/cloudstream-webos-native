@@ -36,6 +36,11 @@ class MergedSource : public wnk::media::MediaSource {
     void reset_interrupt() override;
     // Every stream at that speed from the next select(): the selected audio stream's source stretches it.
     bool set_speed(double speed, std::string *why) override;
+    // The video stream's renditions (a VIDEO link that turned out to be a playlist).
+    std::vector<wnk::media::VideoRendition> video_renditions(int64_t position_us) const override {
+        return video_->video_renditions(position_us);
+    }
+    bool set_video_rendition(int index, std::string *why) override { return video_->set_video_rendition(index, why); }
 
     size_t audio_streams_open() const;
 

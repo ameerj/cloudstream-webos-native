@@ -7,6 +7,7 @@
 #include "player/expected_runtime.hpp"
 #include "player/link_priority.hpp"
 #include "player/media_factory.hpp"
+#include "player/quality_choice.hpp"
 #include "settings/preferences.hpp"
 #include "settings/proxy_rules.hpp"
 #include "ui/theme/theme.hpp"
@@ -135,6 +136,8 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         .name = "player.subtitles";
     buttons.add<PillButton>("Audio", "audio", PillButton::Style::Glass, [this](Ui &ui) { open_audio(ui); }, 64).name =
         "player.audio";
+    buttons.add<PillButton>("Quality", "settings", PillButton::Style::Glass, [this](Ui &ui) { open_quality(ui); }, 64)
+        .name = "player.quality";
     // FullScreenPlayer's speed button: its label is the speed when that is not 1x.
     speed_btn_ = &buttons.add<PillButton>("Speed", "speed", PillButton::Style::Glass, [this](Ui &ui) { open_speed(ui); }, 64);
     speed_btn_->name = "player.speed";
@@ -943,7 +946,19 @@ void PlayerScreen::update(Ui &ui, float dt) {
         }
     }
     if (current_ < links_.size() && (detected_quality_.resolution.empty() || (s.format.video && s.format.video->width > 0))) {
-        populate_quality_badges(links_[current_], &s);
+        // An adaptive link's badge follows the rendition on screen, not the one the decoder was loaded with.
+        const VideoRendition *on_screen = nullptr;
+        for (const VideoRendition &r : s.video_renditions) {
+            if (r.playing && r.width > 0 && r.height > 0) on_screen = &r;
+        }
+        if (on_screen != nullptr && s.format.video) {
+            PlaybackSnapshot shown = s;
+            shown.format.video->width = on_screen->width;
+            shown.format.video->height = on_screen->height;
+            populate_quality_badges(links_[current_], &shown);
+        } else {
+            populate_quality_badges(links_[current_], &s);
+        }
     }
     const bool busy = s.state == PlayState::Opening || s.state == PlayState::Seeking || s.buffering;
     if (busy || s.state == PlayState::Playing) {
@@ -1201,6 +1216,63 @@ void PlayerScreen::open_audio(Ui &ui) {
     if (count == 0) d->body().add<Label>("No audio tracks to choose from.").set_muted(true);
     d->add_button("Close");
     ui.show_dialog(std::move(d));
+}
+
+void PlayerScreen::open_quality(Ui &ui) {
+    if (!controller_) return;
+    const PlaybackSnapshot snap = controller_->snapshot();
+    const std::vector<VideoRendition> &list = snap.video_renditions;
+    // The fork's Tracks tab (GeneratorPlayer.buildTrackPanel): Auto or a fixed video quality, applied while
+    // the video plays on, beside it rather than over it.
+    auto d = std::make_unique<GlassDialog>("Quality", list.empty() ? std::string() : player::video_codec_name(list.front()));
+    Dialog *dlg = d.get();
+    d->set_scrim(false);
+    d->anchor_top_right({1920.0f - theme::kSafeX, 60.0f});
+    View *current = nullptr;
+    if (list.size() < 2) {
+        d->body().add<Label>("This link has one quality.").set_muted(true);
+    } else {
+        std::string playing;
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (list[i].playing) playing = player::quality_label(list, static_cast<int>(i));
+        }
+        auto &automatic = d->body().add<PillButton>("Auto", snap.video_rendition_pinned < 0 ? "check" : "", PillButton::Style::Glass,
+                                                    [this, dlg](Ui &u) {
+                                                        dlg->dismiss(u);
+                                                        choose_quality(u, -1);
+                                                    }, 60);
+        automatic.name = "quality.auto";
+        if (snap.video_rendition_pinned < 0) {
+            current = &automatic;
+            if (!playing.empty()) automatic.set_suffix("  ·  " + playing);
+        }
+        for (const int i : player::quality_order(list)) {
+            const VideoRendition &r = list[static_cast<size_t>(i)];
+            std::string detail = player::quality_detail(r);
+            if (r.playing) detail += detail.empty() ? "playing" : "  ·  playing";
+            auto &b = d->body().add<PillButton>(player::quality_label(list, i), snap.video_rendition_pinned == i ? "check" : "",
+                                                PillButton::Style::Glass, [this, dlg, i](Ui &u) {
+                                                    dlg->dismiss(u);
+                                                    choose_quality(u, i);
+                                                }, 60);
+            if (!detail.empty()) b.set_suffix("  ·  " + detail);
+            b.name = "quality." + std::to_string(i);
+            if (snap.video_rendition_pinned == i) current = &b;
+        }
+    }
+    d->add_button("Close");
+    ui.show_dialog(std::move(d));
+    if (current) ui.focus(current);
+}
+
+void PlayerScreen::choose_quality(Ui &ui, int index) {
+    if (!controller_) return;
+    const std::vector<VideoRendition> list = controller_->snapshot().video_renditions;
+    controller_->set_video_rendition(index);
+    const std::string label = index < 0 ? std::string("Auto") : player::quality_label(list, index);
+    WNK_LOGI(kCat, "player: quality %s", label.c_str());
+    // A rendition switch lands at the next segment boundary of what is being read, a few seconds on.
+    ui.toast(index < 0 ? "Quality: Auto" : "Quality: " + label + " from the next segment", 3000);
 }
 
 void PlayerScreen::open_speed(Ui &ui) {

@@ -117,6 +117,11 @@ the comment at the top of each screen names the classes. Known differences:
   app (the kit time-stretches the audio, pitch kept), so a change reloads the decoder (a short gap),
   the sound is stereo while sped up, and a live stream or a speed that would show more than 60 frames
   a second stays at 1x with a toast saying why.
+- Video quality (the player's Quality button, the fork's fde1f267): Auto or one of an HLS/DASH link's
+  video renditions, largest first, with the one on screen marked; a choice applies while the video
+  plays on, from the next segment boundary (a few seconds), for that link only. The list stops at the
+  preferred quality setting (quality_pref_key), as ExoPlayer's maximum video size does; a single file
+  has one quality. The quality badge follows the rendition on screen.
 
 ## Kit notes
 

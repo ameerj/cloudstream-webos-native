@@ -106,6 +106,8 @@ class PlayerScreen : public wnk::ui::Screen {
     void open_audio(wnk::ui::Ui &ui);
     void open_speed(wnk::ui::Ui &ui);
     void apply_speed(double speed);  // also kept for the next videos
+    void open_quality(wnk::ui::Ui &ui);
+    void choose_quality(wnk::ui::Ui &ui, int index);  // -1: automatic
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index);
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);

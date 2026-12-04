@@ -126,6 +126,7 @@ add_library(csweb_player STATIC
         src/player/link_probe.cpp
         src/player/media_factory.cpp
         src/player/merged_source.cpp
+        src/player/quality_choice.cpp
         src/player/sniffing_source.cpp
         src/player/subtitle_file.cpp)
 target_link_libraries(csweb_player PUBLIC csweb_core wnk_media wnk_media_ffmpeg wnk_media_ndl wnk_media_starfish)
@@ -314,7 +315,7 @@ if (WNK_BUILD_TESTS)
             CSWEB_APP_FONT="${_csweb_fonts}/AtkinsonHyperlegible-Regular.ttf")
     target_link_libraries(csweb_test_fallback_fonts PRIVATE wnk_render)
     add_test(NAME csweb.fallback_fonts COMMAND csweb_test_fallback_fonts)
-    foreach (t link_priority link_probe merged_source sniffing_source subtitle_file)
+    foreach (t link_priority link_probe merged_source sniffing_source subtitle_file quality_choice)
         add_executable(csweb_test_${t} tests/test_${t}.cpp)
         target_include_directories(csweb_test_${t} PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
         target_link_libraries(csweb_test_${t} PRIVATE csweb_player)
