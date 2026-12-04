@@ -965,7 +965,9 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     if (panel) return false;
     switch (e.action) {
         case Action::Confirm:
-            if (!hidden) return false;
+            // OK on the progress bar (when not scrubbing, which OK ends) pauses or resumes, as with
+            // the bar hidden.
+            if (!hidden && ui.focused() != progress_) return false;
             if (e.phase == Phase::Press) controller_->toggle_pause();
             return true;
         case Action::Left:

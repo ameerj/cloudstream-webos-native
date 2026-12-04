@@ -19,7 +19,8 @@
 //     (setViewPosAndResume), and plays the next episode when one ends (autoplay_next_key);
 //   - subtitles in the chosen language turn on by themselves (autoSelectSubtitles), can be delayed
 //     or advanced (subtitle offset), and use the size and style from Settings;
-//   - Left/Right seek by the times set for controls shown and hidden (FullScreenPlayer);
+//   - Left/Right seek by the times set for controls shown and hidden (FullScreenPlayer); OK pauses
+//     and resumes with the controls hidden or on the progress bar;
 //   - Episodes lists the episodes this one is among, the current one focused (showEpisodesOverlay).
 // Playback is the kit's: PlaybackController with the TV's decoder under a transparent UI.
 #pragma once
