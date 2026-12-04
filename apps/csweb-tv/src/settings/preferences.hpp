@@ -47,6 +47,8 @@ inline constexpr const char *kHideWrongDuration = "csweb_hide_wrong_duration_sou
 // expected, and a source the player picked that does not start within 20 s is replaced (on by default).
 inline constexpr const char *kAutoStartMatching = "csweb_auto_start_matching_source";
 inline constexpr const char *kDns = "dns_key";  // DNS over HTTPS (SettingsGeneral), CloudStream's dns_pref_values
+// The player's playback speed, kept for the next videos (DataStoreHelper.playBackSpeed, per account).
+inline constexpr const char *kPlaybackSpeed = "playback_speed";
 
 // CloudStream's "DNS over HTTPS" choices (arrays dns_pref / dns_pref_values; 3, OpenDNS, is unused).
 struct DnsChoice {
@@ -109,6 +111,12 @@ bool prefer_dolby_vision(const SettingsStore &s);
 bool prefer_dolby_atmos(const SettingsStore &s);
 bool hide_wrong_duration_sources(const SettingsStore &s);
 bool auto_start_matching_source(const SettingsStore &s);
+
+// Playback speeds the player offers (0.5 to 2), the one kept for the next videos (1 when unset or
+// out of the kit's 0.25-4 range), and how a speed reads ("1x", "1.25x", "0.5x").
+const std::vector<double> &speed_choices();
+double playback_speed(const SettingsStore &s);
+std::string speed_label(double speed);
 
 // Subtitle languages offered for auto-select: IETF tag and English name. The first entry is "None" ("").
 struct Language {

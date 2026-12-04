@@ -77,6 +77,26 @@ TEST("dolby_preferences_stored") {
     CHECK(prefer_dolby_atmos(s) == true);
 }
 
+TEST("playback_speed_kept_and_labelled") {
+    wnk::async::WorkerPool pool(1);
+    SettingsStore s(nullptr, pool);
+    CHECK_EQ(playback_speed(s), 1.0);
+    s.set(kPlaybackSpeed, 1.5);
+    CHECK_EQ(playback_speed(s), 1.5);
+    s.set(kPlaybackSpeed, 1);  // stored by CloudStream as a float, read back as any number
+    CHECK_EQ(playback_speed(s), 1.0);
+    s.set(kPlaybackSpeed, 9.0);  // beyond what the player can do
+    CHECK_EQ(playback_speed(s), 1.0);
+    s.set(kPlaybackSpeed, "fast");
+    CHECK_EQ(playback_speed(s), 1.0);
+    CHECK_EQ(speed_label(1.0), std::string("1x"));
+    CHECK_EQ(speed_label(1.25), std::string("1.25x"));
+    CHECK_EQ(speed_label(1.5), std::string("1.5x"));
+    CHECK_EQ(speed_label(0.5), std::string("0.5x"));
+    CHECK_EQ(speed_label(2.0), std::string("2x"));
+    CHECK(profile_key(kPlaybackSpeed));  // per account, as CloudStream's UserPreferenceDelegate
+}
+
 TEST("dns_over_https_uses_cloudstream_values") {
     // dns_pref_values: OpenDNS (3) is commented out in CloudStream's DohProviders.kt.
     std::vector<int> values;

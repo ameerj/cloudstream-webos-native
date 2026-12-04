@@ -111,6 +111,12 @@ the comment at the top of each screen names the classes. Known differences:
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.
+- Playback speed (the player's Speed button, 0.5x-2x): applied at once while the video plays on, the
+  dialog at the side without dimming it (the fork's c6ab50e1), and kept for the next videos as
+  `playback_speed` per profile (DataStoreHelper.playBackSpeed). Unlike ExoPlayer it is done in the
+  app (the kit time-stretches the audio, pitch kept), so a change reloads the decoder (a short gap),
+  the sound is stereo while sped up, and a live stream or a speed that would show more than 60 frames
+  a second stays at 1x with a toast saying why.
 
 ## Kit notes
 

@@ -23,12 +23,15 @@ class GlassDialog : public wnk::ui::Dialog {
     static constexpr float kContentWidth = kPanelWidth - 2 * kPadding;
     static constexpr float content_width(float panel_width) { return panel_width - 2 * kPadding; }
     void set_panel_width(float width);
+    // Without the scrim the screen behind stays as it is: a player dialog over a video that plays on.
+    void set_scrim(bool on) { scrim_ = on; }
 
  protected:
     void draw(wnk::ui::Ui &ui) override;
 
  private:
     glass::Surface surface_;
+    bool scrim_ = true;
 };
 
 }  // namespace csweb::ui

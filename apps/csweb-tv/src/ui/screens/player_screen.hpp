@@ -104,6 +104,8 @@ class PlayerScreen : public wnk::ui::Screen {
     void open_sources(wnk::ui::Ui &ui);
     void open_subtitles(wnk::ui::Ui &ui);
     void open_audio(wnk::ui::Ui &ui);
+    void open_speed(wnk::ui::Ui &ui);
+    void apply_speed(double speed);  // also kept for the next videos
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index);
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);
@@ -164,6 +166,10 @@ class PlayerScreen : public wnk::ui::Screen {
     double last_save_ms_ = 0;
     int64_t duration_us_ = wnk::media::kNoTime;
     PillButton *next_ = nullptr;
+    PillButton *speed_btn_ = nullptr;
+    std::string speed_text_;          // its label now
+    double speed_asked_ = 0;          // a speed chosen, until the controller applies or refuses it
+    double speed_refusal_shown_ = 0;  // the refused speed last told (per link)
     wnk::app::WakeLock screen_on_;
 
     // Loading overlay

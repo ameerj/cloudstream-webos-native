@@ -10,9 +10,10 @@ constexpr const char *kKey = "csweb.settings.v1";
 }
 
 bool profile_key(const std::string &key) {
-    // home_api_used, search history, and the type chips (UserPreferenceDelegate) are per account.
+    // home_api_used, search history, the type chips and the playback speed (UserPreferenceDelegate)
+    // are per account.
     return key == kHomeProvider || key == kSearchHistory || key == "search_pref_tags" || key == "home_pref_homepage" ||
-           key == kLibrarySorting;
+           key == kLibrarySorting || key == "playback_speed";
 }
 
 std::string SettingsStore::key_for(const std::string &key) const {

@@ -17,7 +17,7 @@ void GlassDialog::draw(wnk::ui::Ui &ui) {
     const wnk::ui::View &panel = *children().front();
     const float t = panel.opacity();
     const wnk::ui::Theme &th = ui.theme();
-    ui.renderer().fill_rect(frame(), ui.fade(th.scrim.with_alpha(th.scrim.a * t)));
+    if (scrim_) ui.renderer().fill_rect(frame(), ui.fade(th.scrim.with_alpha(th.scrim.a * t)));
     surface_.draw(ui, panel.frame(), 24, glass::dialog_style(), t, panel.translation());
 }
 

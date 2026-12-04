@@ -135,6 +135,9 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         .name = "player.subtitles";
     buttons.add<PillButton>("Audio", "audio", PillButton::Style::Glass, [this](Ui &ui) { open_audio(ui); }, 64).name =
         "player.audio";
+    // FullScreenPlayer's speed button: its label is the speed when that is not 1x.
+    speed_btn_ = &buttons.add<PillButton>("Speed", "speed", PillButton::Style::Glass, [this](Ui &ui) { open_speed(ui); }, 64);
+    speed_btn_->name = "player.speed";
     next_ = &buttons.add<PillButton>("Next episode", "skip", PillButton::Style::Glass, [this](Ui &ui) { play_next(ui); }, 64);
     next_->name = "player.next";
     next_->set_visible(!target_.queue.empty());
@@ -605,10 +608,15 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
                  net::proxy_label(proxy).c_str());
     }
     std::shared_ptr<wnk::net::HttpTransport> http = link_transport(proxy);
+    // The speed chosen last plays on (FullScreenPlayer applies DataStoreHelper.playBackSpeed to each video).
+    PlaybackOptions options;
+    options.speed = settings::playback_speed(*s_.settings);
+    speed_asked_ = 0;
+    speed_refusal_shown_ = 0;
     controller_ = std::make_unique<PlaybackController>(player::make_source(link, http, s_.device,
                                                                            settings::preferred_max_height(*s_.settings)),
                                                        player::make_backend(s_.device),
-                                                       s_.ctx->dispatcher(), PlaybackOptions{});
+                                                       s_.ctx->dispatcher(), options);
     controller_->set_state_callback(core::guarded(life_.weak(), [this](PlayState from, PlayState to, const PlaybackSnapshot &snap) {
         const std::string error = core::redact_queries(snap.error);
         WNK_LOGI(kCat, "player %s -> %s%s%s", play_state_name(from), play_state_name(to), error.empty() ? "" : ": ",
@@ -945,6 +953,19 @@ void PlayerScreen::update(Ui &ui, float dt) {
     }
     spinner_->set_visible(busy);
     poll_torrent(ui);
+    // The speed in force, on the bar when it is not 1x; a speed this link cannot play at is told once.
+    const std::string speed_text = s.speed == 1.0 ? std::string("Speed") : settings::speed_label(s.speed);
+    if (speed_text != speed_text_) {
+        speed_text_ = speed_text;
+        speed_btn_->set_text(speed_text);
+    }
+    if (s.speed_refused != 0 && (s.speed_refused != speed_refusal_shown_ || s.speed_refused == speed_asked_)) {
+        speed_refusal_shown_ = s.speed_refused;
+        if (s.speed_refused == speed_asked_) speed_asked_ = 0;
+        ui.toast("Speed " + settings::speed_label(s.speed_refused) + " is not available for this link: " +
+                     s.speed_refused_why + ".", 4000);
+    }
+    if (speed_asked_ != 0 && std::abs(s.speed - speed_asked_) < 1e-6) speed_asked_ = 0;
     status_->set_text(s.state == PlayState::Playing ? "" : play_state_name(s.state));
     pause_->set_icon(s.state == PlayState::Paused ? "play" : "pause");
     const bool live = s.duration_us == kNoTime && (s.info.container == "dash" || s.info.container == "hls");
@@ -1180,6 +1201,41 @@ void PlayerScreen::open_audio(Ui &ui) {
     if (count == 0) d->body().add<Label>("No audio tracks to choose from.").set_muted(true);
     d->add_button("Close");
     ui.show_dialog(std::move(d));
+}
+
+void PlayerScreen::open_speed(Ui &ui) {
+    if (!controller_) return;
+    // FullScreenPlayer.showSpeedDialog leaves the video playing, undimmed: each choice applies at once and
+    // the dialog stays, at the side, for the next one.
+    auto d = std::make_unique<GlassDialog>("Speed");
+    d->set_scrim(false);
+    d->set_panel_width(440);
+    d->anchor_top_right({1920.0f - theme::kSafeX, 60.0f});
+    const double now = speed_asked_ != 0 ? speed_asked_ : controller_->snapshot().speed;
+    auto rows = std::make_shared<std::vector<std::pair<double, PillButton *>>>();
+    View *current = nullptr;
+    for (const double v : settings::speed_choices()) {
+        const bool on = std::abs(v - now) < 1e-6;
+        auto &b = d->body().add<PillButton>(settings::speed_label(v), on ? "check" : "", PillButton::Style::Glass,
+                                            [this, v, rows](Ui &) {
+                                                apply_speed(v);
+                                                for (auto &[speed, row] : *rows) row->set_icon(speed == v ? "check" : "");
+                                            }, 60);
+        b.name = "speed." + settings::speed_label(v);
+        rows->emplace_back(v, &b);
+        if (on) current = &b;
+    }
+    d->add_button("Close");
+    ui.show_dialog(std::move(d));
+    if (current) ui.focus(current);
+}
+
+void PlayerScreen::apply_speed(double speed) {
+    // Kept for the next videos, as DataStoreHelper.playBackSpeed.
+    s_.settings->set(settings::kPlaybackSpeed, speed);
+    speed_asked_ = speed;
+    WNK_LOGI(kCat, "player: speed %s", settings::speed_label(speed).c_str());
+    if (controller_) controller_->set_speed(speed);
 }
 
 void PlayerScreen::save_position() {

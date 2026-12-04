@@ -34,6 +34,8 @@ class MergedSource : public wnk::media::MediaSource {
     bool seek(int64_t pts_us, std::string *error) override;
     void interrupt() override;
     void reset_interrupt() override;
+    // Every stream at that speed from the next select(): the selected audio stream's source stretches it.
+    bool set_speed(double speed, std::string *why) override;
 
     size_t audio_streams_open() const;
 

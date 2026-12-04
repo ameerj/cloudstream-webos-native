@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 
 namespace csweb::settings {
@@ -284,6 +285,26 @@ bool hide_wrong_duration_sources(const SettingsStore &s) {
 
 bool auto_start_matching_source(const SettingsStore &s) {
     return s.get_bool(kAutoStartMatching, true);
+}
+
+const std::vector<double> &speed_choices() {
+    static const std::vector<double> v = {0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0};
+    return v;
+}
+
+double playback_speed(const SettingsStore &s) {
+    const nlohmann::json v = s.get(kPlaybackSpeed);
+    const double speed = v.is_number() ? v.get<double>() : 1.0;
+    return speed >= 0.25 && speed <= 4.0 ? speed : 1.0;
+}
+
+std::string speed_label(double speed) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%.2f", speed);
+    std::string s = buf;
+    while (s.back() == '0') s.pop_back();  // "1.50" -> "1.5", "2.00" -> "2."
+    if (s.back() == '.') s.pop_back();
+    return s + "x";
 }
 
 const std::vector<Language> &subtitle_languages() {
