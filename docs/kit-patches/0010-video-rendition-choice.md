@@ -40,3 +40,13 @@ with every AAC frame once, in order; without adaptive resolution another size wa
 `unit.media`: no reload within the envelope; reload without adaptive resolution, and with it but no
 stated bound only for a larger picture; 50 fps at 1.5x refused; a new open is automatic.
 `unit.starfish`: the Load envelope.
+
+## On the TV
+
+LG OLED48B6GUA (webOS 11.2, Starfish), 2026-12-04: a NetMirror HLS link with three variants (1080p
+1.0 Mb/s, 720p 0.6 Mb/s, 480p 0.4 Mb/s; H.264, 29.97 fps, MPEG-TS) playing at 1080p. Pinning 480p switched
+in the source 1.9 s later (at the segment being read) and the pipeline reported the new picture
+(`video info` 960x540, the VO record 960x540) 5.8 s after the choice; 720p: 7.0 s and 10.9 s (VO
+1280x720); Auto went back to 1080p by throughput (16 s, after the read-ahead, as any bitrate switch).
+No reload, no buffering, 0 frames dropped; every rung stayed within the 1920x1080 envelope the H.264
+Load declared.
