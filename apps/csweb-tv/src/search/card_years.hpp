@@ -79,6 +79,10 @@ class CardYears {
     // Calls `on_year` with the year of the card showing `url` from `provider` once it is known (at once
     // when it already is); nothing when it stays unknown. An empty Watch when there is nothing to ask.
     [[nodiscard]] Watch watch(const std::string &provider, const std::string &url, OnYear on_year, Shown shown);
+    // The year the card's details screen got (Details::year), kept as a lookup's answer: it fills in an
+    // unknown year (or none). Without a year it settles only a plugin lookup (the plugin would say the
+    // same), not a catalog one.
+    void remember(const std::string &provider, const std::string &url, int year);
     // Starts plugin lookups once the runtime is idle and cancels those whose cards left the screen or
     // that another runtime request waits behind. Every frame.
     void tick();

@@ -139,6 +139,18 @@ CardYears::Watch CardYears::watch(const std::string &provider, const std::string
     return Watch(this, id);
 }
 
+void CardYears::remember(const std::string &provider, const std::string &url, int year) {
+    const std::string key = key_for(provider, url);
+    if (key.empty()) return;
+    const auto known = cache_.year(key);
+    if (known && (*known > 0 || year <= 0)) return;
+    if (year <= 0 && !is_plugin_key(key)) return;
+    cache_.put(key, year);
+    dirty_ = true;
+    deliver(key);
+    if (running() == 0 && pending_.empty()) save();
+}
+
 void CardYears::unwatch(uint64_t id) {
     auto it = waiters_.find(id);
     if (it == waiters_.end()) return;

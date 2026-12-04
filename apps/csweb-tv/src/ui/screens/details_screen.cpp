@@ -170,6 +170,8 @@ void DetailsScreen::load(Ui &) {
             loaded_ = true;
             details_ = std::move(*details);
             details_.episodes = std::move(*episodes);
+            // The year its card shows from now on, where the card's plugin gave none.
+            if (s_.card_years) s_.card_years->remember(provider_, item_.url, details_.year);
             if (Ui *u = this->ui()) show(*u);
         }));
 }
