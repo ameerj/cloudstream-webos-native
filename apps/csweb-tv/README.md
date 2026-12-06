@@ -137,7 +137,9 @@ the comment at the top of each screen names the classes. Known differences:
   Skip loading, OK plays a source at once); when playback starts from the loading screen the panel
   stays over the video showing that source starting and closes 1.5 s after the first frame unless a
   key was pressed in it. While the panel is open, subtitles are centred in the picture left of it.
-  **Subtitles → Appearance** changes text size (50–250%, in one-percentage-point steps) and color live, with a sample caption. The same choices
+  **Subtitles → Appearance** changes text size (50–250%, in one-percentage-point steps) and color live, with a sample caption.
+  Set **Text color → Grayscale**, then use Left/Right on **Gray shade** to choose any of 256 levels
+  from black (`#000000`) to white (`#FFFFFF`). The last shade is remembered separately from the color presets. The same choices
   are saved under **Settings → Subtitles** for later playback. Image-based subtitles keep their original appearance.
   The Subtitles tab also offers Off, the plugin's files, the stream's tracks and Sync.
   Press OK on the checked subtitle to turn it off without leaving its row; press OK again to turn it back on.

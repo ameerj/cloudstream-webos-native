@@ -38,6 +38,7 @@ inline constexpr const char *kShowCast = "show_cast_in_details_key";
 inline constexpr const char *kSubtitleLang = "subs_auto_select";
 inline constexpr const char *kSubtitleSize = "csweb_subtitle_size";  // percent of the default size
 inline constexpr const char *kSubtitleColor = "csweb_subtitle_color";
+inline constexpr const char *kSubtitleGray = "csweb_subtitle_gray";  // equal RGB channels, 0–255
 inline constexpr const char *kSubtitleBox = "csweb_subtitle_box";    // dark box instead of an outline
 inline constexpr const char *kPreferDolbyVision = "csweb_prefer_dolby_vision";  // prioritize Dolby Vision streams
 inline constexpr const char *kPreferDolbyAtmos = "csweb_prefer_dolby_atmos";    // prioritize Dolby Atmos streams
