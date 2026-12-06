@@ -5,7 +5,7 @@
 #include <functional>
 
 namespace wnk::ui {
-class Choice;
+class Slider;
 class Column;
 class Label;
 }
@@ -14,6 +14,6 @@ namespace csweb::settings { class SettingsStore; }
 
 namespace csweb::ui {
 void apply_subtitle_appearance(wnk::media::SubtitleView &view, const settings::SettingsStore &settings);
-wnk::ui::Choice &add_subtitle_appearance_controls(wnk::ui::Column &list, settings::SettingsStore &settings,
+wnk::ui::Slider &add_subtitle_appearance_controls(wnk::ui::Column &list, settings::SettingsStore &settings,
                                                   std::function<void()> on_change = {}, wnk::ui::Label *preview = nullptr);
 }  // namespace csweb::ui
