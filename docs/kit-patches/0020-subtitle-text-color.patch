@@ -1,0 +1,100 @@
+From ce4f93786940a4d85a2c5596f522942454d00e30 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:53:51 -0500
+Subject: [PATCH] Media: let apps set the foreground color of text subtitles
+
+Apply the color to text cues in both box and outline mode. Bitmap and styled ASS rendering are unchanged.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ media/include/wnk/media/subtitle_view.hpp |  4 +++-
+ media/src/subtitle_view.cpp               |  6 ++++++
+ tests/unit/test_subtitle_view.cpp         | 19 +++++++++++++++++++
+ 3 files changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/media/include/wnk/media/subtitle_view.hpp b/media/include/wnk/media/subtitle_view.hpp
+index eca801f..ad2ff9f 100644
+--- a/media/include/wnk/media/subtitle_view.hpp
++++ b/media/include/wnk/media/subtitle_view.hpp
+@@ -3,7 +3,7 @@
+ // SubtitleView: draws the cues a PlaybackController reports (or any cue provider) over the video.
+ //
+ //   text     wrapped and centred at the bottom of the video rectangle, in the theme's bold font at a
+-//            size relative to the video height, white with a dark outline (or on a dark box).
++//            size relative to the video height, white by default with a dark outline (or on a dark box).
+ //   bitmaps  PGS/DVD/DVB images mapped from their canvas onto the video rectangle (the canvas is the
+ //            coded frame, so an anamorphic DVD canvas stretches with its picture). Each bitmap is
+ //            uploaded once while its cue shows and released when it no longer does.
+@@ -44,6 +44,7 @@ class SubtitleView : public ui::View {
+     // follow the video. Bitmap and ASS subtitles keep the video rectangle. Empty: the video's (default).
+     SubtitleView &set_text_area(const Rect &area);
+     SubtitleView &set_text_style(TextStyle style);
++    SubtitleView &set_text_color(render::Color color);
+     SubtitleView &set_text_scale(float fraction_of_video_height);  // default 0.055
+     // Space kept free at the bottom of the video, as a fraction of its height (e.g. for controls).
+     SubtitleView &set_bottom_margin(float fraction_of_video_height);  // default 0.07
+@@ -93,6 +94,7 @@ class SubtitleView : public ui::View {
+     Rect video_rect_;
+     Rect text_area_;
+     TextStyle style_ = TextStyle::Outline;
++    render::Color text_color_ = render::kWhite;
+     float text_scale_ = 0.055f;
+     float bottom_margin_ = 0.07f;
+     std::vector<std::string> lines_;
+diff --git a/media/src/subtitle_view.cpp b/media/src/subtitle_view.cpp
+index b7afd21..33e4a0d 100644
+--- a/media/src/subtitle_view.cpp
++++ b/media/src/subtitle_view.cpp
+@@ -77,6 +77,11 @@ SubtitleView &SubtitleView::set_text_style(TextStyle style) {
+     return *this;
+ }
+ 
++SubtitleView &SubtitleView::set_text_color(render::Color color) {
++    text_color_ = color;
++    return *this;
++}
++
+ SubtitleView &SubtitleView::set_text_scale(float fraction) {
+     text_scale_ = std::clamp(fraction, 0.02f, 0.15f);
+     return *this;
+@@ -184,6 +189,7 @@ void SubtitleView::draw(ui::Ui &ui) {
+     if (text.empty() || video.h <= 0) return;
+ 
+     render::TextStyle ts;
++    ts.color = text_color_;
+     ts.font = ui.theme().bold != render::kNoFont ? ui.theme().bold : ui.theme().regular;
+     ts.size = video.h * text_scale_;
+     const Rect area = text_area_.empty() ? video : text_area_;  // across, where text goes
+diff --git a/tests/unit/test_subtitle_view.cpp b/tests/unit/test_subtitle_view.cpp
+index 016fc68..a0222a6 100644
+--- a/tests/unit/test_subtitle_view.cpp
++++ b/tests/unit/test_subtitle_view.cpp
+@@ -149,6 +149,25 @@ TEST("subtitle view: box style draws a dark box per line and no outline") {
+     CHECK_EQ(e.r.fills.size(), 2u);
+ }
+ 
++TEST("subtitle view: changing size and foreground restyles the current cue without tinting its outline") {
++    Env e;
++    e.cues = {text("Hello")};
++    e.frame();
++    const float x = e.r.texts.back().baseline.x;
++    e.view->set_text_color(render::Color::hex(0x00FFFFFF)).set_text_scale(0.11f);
++    e.frame();
++    REQUIRE(e.r.texts.size() == 9u);
++    CHECK(e.r.texts.back().baseline.x < x);
++    CHECK(e.r.texts.front().color.r == 0 && e.r.texts.front().color.g == 0 && e.r.texts.front().color.b == 0);
++    const auto cyan = e.r.texts.back().color;
++    CHECK(cyan.r == 0 && cyan.g == 1 && cyan.b == 1 && cyan.a == 1);
++    e.view->set_text_style(SubtitleView::TextStyle::Box);
++    e.frame();
++    REQUIRE(e.r.texts.size() == 1u);
++    CHECK(e.r.texts.front().color.r == 0 && e.r.texts.front().color.g == 1 && e.r.texts.front().color.b == 1);
++    CHECK_EQ(e.r.fills.size(), 1u);
++}
++
+ TEST("subtitle view: a text area keeps text beside a panel, at the video's size and height") {
+     Env e;
+     e.view->set_video_rect({0, 0, 1920, 1080});
+-- 
+2.43.0
+
