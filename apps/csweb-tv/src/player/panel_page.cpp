@@ -329,6 +329,13 @@ PanelPage subtitles_page(const SubtitlesInput &in) {
     page.rows.push_back(off);
     page.focus = off.key;
 
+    PanelRow appearance;
+    appearance.kind = PanelRow::Kind::Action;
+    appearance.key = "subs.appearance";
+    appearance.title = "Appearance";
+    appearance.detail = "Text size and color";
+    page.rows.push_back(appearance);
+
     if (!in.files.empty()) page.rows.push_back(header("subs.files", "From the provider"));
     // Several files of one language (CineStream gives four English ones) are told apart by number;
     // names that differ only in invisible characters (spaces, zero-width) are the same language.

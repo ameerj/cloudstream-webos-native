@@ -223,12 +223,13 @@ TEST("subtitles: off, the provider's files, the video's tracks, then sync; the o
     wnk::media::TrackInfo undecodable = track(4, wnk::media::TrackType::Subtitle, "Signs", "foo");
     in.tracks = {track(0, wnk::media::TrackType::Video, "", "h264"), text, undecodable};
     PanelPage p = subtitles_page(in);
-    CHECK(keys(p) == (std::vector<std::string>{"subs.off", "subs.files", "subs.file.0", "subs.file.1", "subs.tracks",
+    CHECK(keys(p) == (std::vector<std::string>{"subs.off", "subs.appearance", "subs.files", "subs.file.0", "subs.file.1", "subs.tracks",
                                                "subs.track.3", "subs.more", "subs.sync"}));
     CHECK(p.rows[0].mark == PanelRow::Mark::Check && p.focus == "subs.off" && p.context == "Off");
     CHECK_EQ(find(p, "subs.file.1")->title, std::string("Subtitle 2"));
     CHECK_EQ(find(p, "subs.track.3")->title, std::string("eng"));
     CHECK(find(p, "subs.sync")->kind == PanelRow::Kind::Action);
+    CHECK(find(p, "subs.appearance")->kind == PanelRow::Kind::Action);
 
     in.file_loading = 1;
     in.track_shown = 3;

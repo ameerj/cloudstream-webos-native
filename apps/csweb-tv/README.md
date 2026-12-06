@@ -136,9 +136,10 @@ the comment at the top of each screen names the classes. Known differences:
   links load, the loading screen shows the same list beside it, without tabs (Right goes there from
   Skip loading, OK plays a source at once); when playback starts from the loading screen the panel
   stays over the video showing that source starting and closes 1.5 s after the first frame unless a
-  key was pressed in it. While the panel is open, subtitles are centred in the picture left of it. The fork's Subtitles tab also groups languages with their versions and offers
-  online search, files, style and encoding; CSWeb's lists what its Subtitles dialog did (Off, the
-  plugin's files, the stream's tracks, Sync, the delay slider opening beside the panel).
+  key was pressed in it. While the panel is open, subtitles are centred in the picture left of it.
+  **Subtitles → Appearance** changes text size and color live, with a sample caption. The same choices
+  are saved under **Settings → Subtitles** for later playback. Image-based subtitles keep their original appearance.
+  The Subtitles tab also offers Off, the plugin's files, the stream's tracks and Sync.
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream

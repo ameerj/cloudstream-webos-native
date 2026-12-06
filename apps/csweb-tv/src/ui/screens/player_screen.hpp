@@ -124,6 +124,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index);
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);
+    void open_subtitle_appearance(wnk::ui::Ui &ui);
     int64_t seek_us(bool controls_hidden) const;
     void save_position();
     void play_next(wnk::ui::Ui &ui);
