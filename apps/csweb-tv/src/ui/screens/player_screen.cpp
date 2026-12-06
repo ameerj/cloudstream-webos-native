@@ -191,6 +191,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
 }
 
 PlayerScreen::~PlayerScreen() {
+    subtitle_download_.cancel();
     if (request_ != 0) s_.runtime->cancel(request_);
     probes_.cancel();
     if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
@@ -717,7 +718,7 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
                 }
             }
             tracks_ = snap.info.tracks;
-            if (external_sub_ < 0) {
+            if (!subtitles_off_ && external_sub_ < 0) {
                 for (const TrackInfo &t : tracks_) {
                     if (t.type == TrackType::Subtitle && t.subtitle != SubtitleKind::None && t.is_default) {
                         controller_->set_subtitle_track(t.index);
@@ -1234,13 +1235,12 @@ void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
         WNK_LOGI(kCat, "player: audio track %d", a);
         controller_->set_audio_track(a);
     } else if (key == "subs.off") {
-        external_sub_ = -1;
-        if (controller_) controller_->set_subtitle_track(-1);
+        select_embedded_subtitle(-1);
     } else if (const int f = player::key_number(key, "subs.file."); f >= 0) {
-        select_external_subtitle(ui, static_cast<size_t>(f));
+        if (external_sub_ == f) select_embedded_subtitle(-1);
+        else select_external_subtitle(ui, static_cast<size_t>(f));
     } else if (const int t = player::key_number(key, "subs.track."); t >= 0) {
-        external_sub_ = -1;
-        if (controller_) controller_->set_subtitle_track(t);
+        if (controller_) select_embedded_subtitle(external_sub_ < 0 && controller_->subtitle_track() == t ? -1 : t);
     } else if (key == "subs.appearance") {
         open_subtitle_appearance(ui);
     } else if (key == "subs.sync") {
@@ -1270,8 +1270,21 @@ void PlayerScreen::choose_source(Ui &ui, size_t i) {
     WNK_LOGI(kCat, "sources: the viewer picked link %zu %s", i, link.name.c_str());
     play_link(ui, i);
 }
+void PlayerScreen::select_embedded_subtitle(int track) {
+    subtitle_download_.cancel();  // a late file must not override Off or the new track
+    sub_loading_ = -1;
+    external_sub_ = -1;
+    external_cues_.clear();
+    subtitles_off_ = track < 0;
+    subs_auto_done_ = true;
+    if (controller_) controller_->set_subtitle_track(track);
+}
+
 void PlayerScreen::select_external_subtitle(Ui &ui, size_t index) {
     if (index >= subtitles_.size() || !s_.http) return;
+    if (sub_loading_ == static_cast<int>(index)) return;
+    subtitle_download_.cancel();
+    subtitle_download_ = wnk::async::CancellationSource();
     wnk::net::HttpRequest req;
     req.url = core::canonical_http_url(subtitles_[index].url);
     req.max_response_bytes = 8u << 20;
@@ -1287,9 +1300,9 @@ void PlayerScreen::select_external_subtitle(Ui &ui, size_t index) {
     if (!own_agent) req.headers.emplace_back("User-Agent", player::kCloudStreamUserAgent);
     ui.toast("Loading subtitles…", 1500);
     sub_loading_ = static_cast<int>(index);
-    const bool sent = s_.http->send(req, {}, life_.weak(), [this, index](wnk::net::HttpResponse res) {
+    const bool sent = s_.http->send(req, subtitle_download_.token(), life_.weak(), [this, index](wnk::net::HttpResponse res) {
         Ui *u = this->ui();
-        if (sub_loading_ == static_cast<int>(index)) sub_loading_ = -1;
+        sub_loading_ = -1;
         if (!res.ok()) {
             if (u) u->toast("Subtitles could not be downloaded.");
             return;
@@ -1304,6 +1317,7 @@ void PlayerScreen::select_external_subtitle(Ui &ui, size_t index) {
         external_cues_.clear();
         for (auto &c : cues) external_cues_.push_back(std::make_shared<const SubtitleCue>(std::move(c)));
         external_sub_ = static_cast<int>(index);
+        subtitles_off_ = false;
         if (controller_) controller_->set_subtitle_track(-1);
         WNK_LOGI(kCat, "subtitle file %zu: %zu cues", index, external_cues_.size());
     });

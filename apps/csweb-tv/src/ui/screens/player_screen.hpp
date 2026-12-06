@@ -122,6 +122,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void apply_speed(double speed);  // also kept for the next videos
     void choose_quality(wnk::ui::Ui &ui, int index);  // a video rendition; -1: automatic
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index);
+    void select_embedded_subtitle(int track);  // -1 turns off both embedded and file subtitles
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);
     void open_subtitle_appearance(wnk::ui::Ui &ui);
@@ -167,6 +168,8 @@ class PlayerScreen : public wnk::ui::Screen {
     std::vector<wnk::media::TrackInfo> tracks_;
     int external_sub_ = -1;  // index into subtitles_ when a plugin subtitle file is shown
     int sub_loading_ = -1;   // index into subtitles_ of the file being downloaded
+    wnk::async::CancellationSource subtitle_download_;
+    bool subtitles_off_ = false;  // explicit Off survives a new decoder/source for this video
     std::vector<std::shared_ptr<const wnk::media::SubtitleCue>> external_cues_;
     int64_t sub_delay_us_ = 0;     // positive: subtitles later
     bool subs_auto_done_ = false;  // auto-select ran (once per player)
