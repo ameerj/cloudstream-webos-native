@@ -141,6 +141,7 @@ the comment at the top of each screen names the classes. Known differences:
   are saved under **Settings → Subtitles** for later playback. Image-based subtitles keep their original appearance.
   The Subtitles tab also offers Off, the plugin's files, the stream's tracks and Sync.
   Press OK on the checked subtitle to turn it off without leaving its row; press OK again to turn it back on.
+  Holding Up in the subtitle list stops on Off and keeps the panel open. Left/Right still switch tabs; Back closes the panel.
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream

@@ -394,9 +394,11 @@ bool PlayerPanel::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
             return true;
         }
         case Action::Up:
-            // From the first row onto the tab shown.
             if (e.phase != Phase::Release && !on_tabs && focused == focus_row({})) {
-                if (PillButton *b = tab_button(tab_)) ui.focus(b);
+                // Leave the Off row ready to activate even if Up is still repeating.
+                if (tab_ != Tab::Subtitles) {
+                    if (PillButton *b = tab_button(tab_)) ui.focus(b);
+                }
                 return true;
             }
             return on_tabs;

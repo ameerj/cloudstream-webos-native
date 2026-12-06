@@ -1068,7 +1068,7 @@ void PlayerScreen::update(Ui &ui, float dt) {
     // Started from the loading screen: the panel closes a moment after the first frame, unless a key
     // was pressed in it meanwhile.
     if (close_after_start_) {
-        if (!panel_->shown() || !panel_->tabs_shown() || panel_->touched()) {
+        if (!panel_->shown() || !panel_->tabs_shown() || panel_->tab() != PlayerPanel::Tab::Sources || panel_->touched()) {
             close_after_start_ = false;
         } else if (first_frame_ms_ > 0 && ui.now_ms() - first_frame_ms_ >= kCloseAfterStartMs) {
             close_after_start_ = false;
@@ -1170,6 +1170,7 @@ void PlayerScreen::update(Ui &ui, float dt) {
 }
 
 void PlayerScreen::open_panel(Ui &ui, PlayerPanel::Tab tab) {
+    close_after_start_ = false;  // only the automatically shown Sources panel should time out
     if (!panel_->shown() || !panel_->tabs_shown()) {
         View *f = ui.focused();
         panel_return_ = f != nullptr && buttons_row_->is_ancestor_of(f) ? f : pause_;
