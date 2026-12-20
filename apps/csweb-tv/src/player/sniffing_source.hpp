@@ -42,6 +42,10 @@ class SniffingSource final : public wnk::media::MediaSource {
     void interrupt() override;
     void reset_interrupt() override;
     bool set_speed(double speed, std::string *why) override { return active()->set_speed(speed, why); }
+    std::vector<wnk::media::VideoRendition> video_renditions(int64_t position_us) const override {
+        return active()->video_renditions(position_us);
+    }
+    bool set_video_rendition(int index, std::string *why) override { return active()->set_video_rendition(index, why); }
 
     // After open(): the link turned out to be a manifest and plays through the adaptive source.
     bool switched() const { return adaptive_ != nullptr; }

@@ -17,6 +17,7 @@ it has no local changes; patches that do not apply leave it at the pinned commit
 |---|---|---|
 | [0008 adaptive speed](0008-adaptive-speed.md) | Playback speed for VOD DASH and HLS (`AdaptiveSource::set_speed`) | not yet offered |
 | [0009 stop after reading](0009-segment-stop-after-reading.md) | `SegmentReader::stop_after_reading` | not yet offered |
+| [0010 video rendition choice](0010-video-rendition-choice.md) | `video_renditions` / `set_video_rendition` on sources and the controller; `MediaBackend::adaptive_limit` | not yet offered |
 
 From kit `5f91c56` to `c8eec8b` the project built on upstream commits without local
 changes; the notes below are the record of the patches before that, and of later changes made
