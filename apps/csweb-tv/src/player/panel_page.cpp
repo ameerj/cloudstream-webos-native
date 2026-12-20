@@ -360,4 +360,32 @@ PanelPage subtitles_page(const SubtitlesInput &in) {
     return page;
 }
 
+PanelPage speed_page(double speed, double refused, const std::string &why) {
+    PanelPage page;
+    for (const double v : settings::speed_choices()) {
+        PanelRow r;
+        r.key = "speed." + settings::speed_label(v);
+        r.title = settings::speed_label(v);
+        if (v == 1.0) r.chips.push_back({"Normal", PanelChip::Tone::Muted});
+        if (refused != 0 && std::abs(v - refused) < 1e-6) {
+            r.detail = "Not available for this link" + (why.empty() ? std::string() : ": " + why);
+            r.tone = PanelRow::Tone::Bad;
+        }
+        if (std::abs(v - speed) < 1e-6) {
+            r.mark = PanelRow::Mark::Check;
+            page.focus = r.key;
+        }
+        page.rows.push_back(r);
+    }
+    page.context = settings::speed_label(speed) + "  \xC2\xB7  kept for the next videos";
+    return page;
+}
+
+double key_speed(const std::string &key) {
+    for (const double v : settings::speed_choices()) {
+        if (key == "speed." + settings::speed_label(v)) return v;
+    }
+    return 0;
+}
+
 }  // namespace csweb::player

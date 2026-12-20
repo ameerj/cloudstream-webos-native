@@ -12,7 +12,7 @@
 //     TMDB's runtime, or what most sources agree on), links of another length are not played by
 //     themselves and are listed under "Different video" (player/link_choice);
 //   - Sources, Quality & audio, Subtitles (the plugin's subtitle files and the stream's own tracks)
-//     are chosen in a panel over the video, which plays on (ui/widgets/player_panel, the
+//     and Speed are chosen in a panel over the video, which plays on (ui/widgets/player_panel, the
 //     fork's SourcePanel; the colour keys open its tabs), and update there as links arrive and
 //     lengths are read; while links load, the loading screen lists the sources beside it, and the
 //     first link to play is shown starting there over the video until a moment after it plays;
@@ -115,7 +115,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void stop_playback();
     void show_controls();
     void update_controls(bool visible, float dt);  // fades and slides them
-    std::string info_text(bool live) const;         // episode, source, when it ends
+    std::string info_text(bool live, double speed) const;  // episode, source, when it ends
     void next_resize(wnk::ui::Ui &ui);  // CloudStream's resize button: Fit, Stretch, Zoom
     void place_video();                 // the video's area for the mode and the picture's shape
     // The side panel over the video (ui/widgets/player_panel): opens on `tab`, closes again (focus back
@@ -126,6 +126,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void panel_choice(wnk::ui::Ui &ui, const std::string &key);
     // The viewer picked link `index`: it plays from where the playing one was.
     void choose_source(wnk::ui::Ui &ui, size_t index);
+    void apply_speed(double speed);  // also kept for the next videos
     void choose_quality(wnk::ui::Ui &ui, int index);  // a video rendition; -1: automatic
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index, bool by_itself = false);
     void select_embedded_subtitle(int track);  // -1 turns off both embedded and file subtitles
@@ -200,6 +201,10 @@ class PlayerScreen : public wnk::ui::Screen {
     double last_save_ms_ = 0;
     int64_t duration_us_ = wnk::media::kNoTime;
     PillButton *next_ = nullptr;
+    PillButton *speed_btn_ = nullptr;
+    std::string speed_text_;          // its label now
+    double speed_asked_ = 0;          // a speed chosen, until the controller applies or refuses it
+    double speed_refusal_shown_ = 0;  // the refused speed last told (per link)
     wnk::app::WakeLock screen_on_;
 
     // Loading overlay

@@ -131,7 +131,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     progress_->name = "player.seekbar";
     progress_->set_width(Dim::fill());
 
-    auto &buttons = bottom_->add<wnk::ui::Row>(10);
+    auto &buttons = bottom_->add<wnk::ui::Row>(6);
     buttons.set_width(Dim::fill());
     // A plain icon or word starts at the margin, not its focus shape.
     buttons.set_padding({-26, 0, -30, 0});
@@ -143,7 +143,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         b.set_align(Align::Start, Align::Center);
         return b;
     };
-    constexpr float kH = 80, kToolH = 72;
+    constexpr float kH = 72, kToolH = 60;
     icon("replay", "Back", PillButton::Style::Ghost, kH, [this](Ui &) {
         if (controller_) controller_->seek_relative(-seek_us(false));
     });
@@ -173,6 +173,8 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     tool("Sources", "link", "player.sources", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Sources); });
     tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Subtitles); });
     tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Tracks); });
+    speed_btn_ = &tool("", "speed", "player.speed", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Speed); });
+    speed_btn_->accessible_label = "Speed";
     tool("Resize", "aspect", "player.resize", [this](Ui &ui) { next_resize(ui); });
     // isThereEpisodes: more than one episode in the list.
     tool("Episodes", "episodes", "player.episodes", [this](Ui &ui) { open_episodes(ui); }).set_visible(target_.episodes.size() > 1);
@@ -733,6 +735,11 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
         WNK_LOGI(kCat, "link %zu through %s proxy %s", current_, country.empty() ? "a personal" : country.c_str(),
                  net::proxy_label(proxy).c_str());
     }
+    // The speed chosen last plays on (FullScreenPlayer applies DataStoreHelper.playBackSpeed to each video).
+    PlaybackOptions options;
+    options.speed = settings::playback_speed(*s_.settings);
+    speed_asked_ = 0;
+    speed_refusal_shown_ = 0;
     // The link's probe opened it already, or is opening it: that open is the player's (probed_source).
     std::shared_ptr<player::ProbeOpening> opening;
     if (link.audio_tracks.empty()) opening = probes_.take_opening(current_, proxy);
@@ -746,7 +753,7 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
                                      {}, settings::prefer_dolby_vision(*s_.settings));
     }
     controller_ = std::make_unique<PlaybackController>(std::move(source), player::make_backend(s_.device),
-                                                       s_.ctx->dispatcher(), PlaybackOptions{});
+                                                       s_.ctx->dispatcher(), options);
     if (!country.empty()) schedule_probes();  // a free proxy is now available for the other links
     controller_->set_state_callback(core::guarded(life_.weak(), [this](PlayState from, PlayState to, const PlaybackSnapshot &snap) {
         const std::string error = core::redact_queries(snap.error);
@@ -997,6 +1004,7 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     const auto tab = e.action == Action::Red      ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
                      : e.action == Action::Green  ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Tracks)
                      : e.action == Action::Yellow ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Subtitles)
+                     : e.action == Action::Blue   ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Speed)
                                                   : std::nullopt;
     if (tab && started_) {
         if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == *tab) close_panel(ui, false);
@@ -1142,10 +1150,24 @@ void PlayerScreen::update(Ui &ui, float dt) {
     }
     spinner_->set_visible(busy);
     poll_torrent(ui);
+    // The speed in force, on the bar when it is not 1x; a speed this link cannot play at is told once.
+    const std::string speed_text = s.speed == 1.0 ? std::string() : settings::speed_label(s.speed);
+    if (speed_text != speed_text_) {
+        speed_text_ = speed_text;
+        speed_btn_->set_icon(speed_text.empty() ? "speed" : "");
+        speed_btn_->set_text(speed_text);
+    }
+    if (s.speed_refused != 0 && (s.speed_refused != speed_refusal_shown_ || s.speed_refused == speed_asked_)) {
+        speed_refusal_shown_ = s.speed_refused;
+        if (s.speed_refused == speed_asked_) speed_asked_ = 0;
+        ui.toast("Speed " + settings::speed_label(s.speed_refused) + " is not available for this link: " +
+                     s.speed_refused_why + ".", 4000);
+    }
+    if (speed_asked_ != 0 && std::abs(s.speed - speed_asked_) < 1e-6) speed_asked_ = 0;
     pause_->set_icon(s.state == PlayState::Paused ? "play" : "pause");
     const bool live = s.duration_us == kNoTime && (s.info.container == "dash" || s.info.container == "hls");
     progress_->set_times(s.position_us, s.duration_us);
-    info_->set_text(info_text(live));
+    info_->set_text(info_text(live, s.speed));
     // While scrubbing the time shows the target (Media3 updates exo_position on every scrub move).
     const int64_t at = progress_->shown_position();
     time_->set_text(live ? std::string("LIVE") : clock_text(at));
@@ -1206,7 +1228,7 @@ void PlayerScreen::update_controls(bool visible, float dt) {
     bottom_->set_translation({0, (1 - in) * 32});
 }
 
-std::string PlayerScreen::info_text(bool live) const {
+std::string PlayerScreen::info_text(bool live, double speed) const {
     std::string text;
     auto add = [&text](const std::string &s) {
         if (!s.empty()) text += (text.empty() ? "" : "  ·  ") + s;
@@ -1214,7 +1236,8 @@ std::string PlayerScreen::info_text(bool live) const {
     add(target_.subtitle);
     add(source_);
     if (!live && duration_us_ != kNoTime && duration_us_ > 0 && position_us_ != kNoTime && position_us_ < duration_us_) {
-        const std::time_t end = std::time(nullptr) + static_cast<std::time_t>((duration_us_ - position_us_) / 1000000);
+        const double remaining = static_cast<double>(duration_us_ - position_us_) / 1e6;
+        const std::time_t end = std::time(nullptr) + static_cast<std::time_t>(remaining / (speed > 0 ? speed : 1.0));
         char buf[24];
         std::strftime(buf, sizeof buf, "Ends at %H:%M", std::localtime(&end));
         add(buf);
@@ -1238,6 +1261,11 @@ void PlayerScreen::close_panel(Ui &ui, bool show_bar) {
 }
 
 player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
+    if (tab == PlayerPanel::Tab::Speed) {
+        const PlaybackSnapshot snap = controller_ ? controller_->snapshot() : PlaybackSnapshot{};
+        const double now = speed_asked_ != 0 ? speed_asked_ : controller_ ? snap.speed : settings::playback_speed(*s_.settings);
+        return player::speed_page(now, snap.speed_refused, snap.speed_refused_why);
+    }
     if (tab == PlayerPanel::Tab::Subtitles) {
         player::SubtitlesInput in;
         in.files = subtitles_;
@@ -1290,6 +1318,8 @@ void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
         if (controller_) select_embedded_subtitle(t);
     } else if (key == "subs.sync") {
         open_subtitle_delay(ui);
+    } else if (const double v = player::key_speed(key); v > 0) {
+        apply_speed(v);
     }
 }
 
@@ -1455,6 +1485,14 @@ void PlayerScreen::choose_quality(Ui &ui, int index) {
     WNK_LOGI(kCat, "player: quality %s", label.c_str());
     // A rendition switch lands at the next segment boundary of what is being read, a few seconds on.
     ui.toast(index < 0 ? "Quality: Auto" : "Quality: " + label + " from the next segment", 3000);
+}
+
+void PlayerScreen::apply_speed(double speed) {
+    // Kept for the next videos, as DataStoreHelper.playBackSpeed.
+    s_.settings->set(settings::kPlaybackSpeed, speed);
+    speed_asked_ = speed;
+    WNK_LOGI(kCat, "player: speed %s", settings::speed_label(speed).c_str());
+    if (controller_) controller_->set_speed(speed);
 }
 
 void PlayerScreen::save_position() {

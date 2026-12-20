@@ -2,7 +2,7 @@
 //
 // The player's side panel (the CloudStream fork for Fire TV's SourcePanel, aebbe482 and after): a glass
 // sheet on the right of the video, which plays on full screen behind it, never paused or dimmed. Tabs
-// across its top (Sources, Quality & audio, Subtitles), a line of context, and the rows of the
+// across its top (Sources, Quality & audio, Subtitles, Speed), a line of context, and the rows of the
 // tab shown (player/panel_page), the current choice marked.
 //
 // Keys: Left/Right switch tabs (on a tab header or in the list), Up/Down move in the list and onto the
@@ -29,7 +29,7 @@ class PillButton;
 
 class PlayerPanel : public wnk::ui::View {
  public:
-    enum class Tab : uint8_t { Sources, Tracks, Subtitles };
+    enum class Tab : uint8_t { Sources, Tracks, Subtitles, Speed };
     static constexpr float kWidth = 820;  // from the right edge of the screen, margins included
 
     using ChoiceHandler = std::function<void(wnk::ui::Ui &, const std::string &key)>;

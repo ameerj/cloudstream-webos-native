@@ -12,6 +12,7 @@
 //
 // Quality & audio: Auto or one of an adaptive link's video renditions, and the audio track.
 // Subtitles: off, the plugin's files or the stream's tracks, and their sync.
+// Speed: 0.5x to 2x, applied while the video plays on (c6ab50e1).
 #pragma once
 
 #include "player/link_choice.hpp"
@@ -112,5 +113,13 @@ struct SubtitlesInput {
 // the plugin's files ("subs.file.<i>"), the stream's own tracks ("subs.track.<stream index>"), then
 // Sync ("subs.sync") with the delay in force.
 PanelPage subtitles_page(const SubtitlesInput &in);
+
+// ---- Speed ------------------------------------------------------------------------------------------
+
+// The speeds the player offers (settings::speed_choices, "speed.<label>"), `speed` checked: the one in
+// force or just asked for. A speed this link refused (`refused`, PlaybackSnapshot::speed_refused) says why.
+PanelPage speed_page(double speed, double refused = 0, const std::string &why = {});
+// The speed of a "speed.<label>" key; 0 for another key.
+double key_speed(const std::string &key);
 
 }  // namespace csweb::player

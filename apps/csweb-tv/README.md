@@ -115,11 +115,11 @@ the comment at the top of each screen names the classes. Known differences:
   no length is still being read and none fits, auto start does not wait for the remaining links
   either (CineStream went on loading links for two more minutes) and starts the best ranked source.
 - The player's side panel (the fork's SourcePanel, aebbe482 and after; `ui/widgets/player_panel`,
-  rows from `player/panel_page`): sources, video quality and audio, and subtitles are chosen in
+  rows from `player/panel_page`): sources, video quality and audio, subtitles and speed are chosen in
   one panel on the right of the video, which plays on full screen behind it, never paused or dimmed;
-  the control bar hides while it is open. Its tabs are Sources, Tracks (quality and audio), and Subtitles;
+  the control bar hides while it is open. Its tabs are Sources, Tracks (quality and audio), Subtitles and Speed;
   the bar's buttons open the matching tab, and so do the remote's colour keys in that order (red,
-  green, yellow; the fork has S for Sources), the same key closing it again. Left/Right switch
+  green, yellow, blue; the fork has S for Sources), the same key closing it again. Left/Right switch
   tabs, Up/Down move in the list (Up from its top onto the tabs), OK applies a row at once and the
   panel stays open with the check mark moved, Back closes the panel only. Sources lists every link
   best first with its picture size (probed, else stated), its length (green when it fits the
@@ -151,6 +151,12 @@ the comment at the top of each screen names the classes. Known differences:
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.
+- Playback speed (the panel's Speed tab, 0.5x-2x): applied at once while the video plays on beside
+  the panel, undimmed (the fork's c6ab50e1), and kept for the next videos as
+  `playback_speed` per profile (DataStoreHelper.playBackSpeed). Unlike ExoPlayer it is done in the
+  app (the kit time-stretches the audio, pitch kept), so a change reloads the decoder (a short gap),
+  the sound is stereo while sped up, and a live stream or a speed that would show more than 60 frames
+  a second stays at 1x with a toast saying why.
 - Video quality (the panel's Tracks tab, the fork's fde1f267): Auto or one of an HLS/DASH link's
   video renditions, largest first, with the one on screen marked; a choice applies while the video
   plays on, from the next segment boundary (a few seconds), for that link only. The list stops at the
