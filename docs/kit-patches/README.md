@@ -23,6 +23,7 @@ it has no local changes; patches that do not apply leave it at the pinned commit
 | [0013 start speed](0013-start-speed.md) | `PlaybackOptions::speed` | not yet offered |
 | [0014 image threads](0014-image-threads.md) | `AppConfig::image_threads`: images on worker threads of their own | not yet offered |
 | [0015 text caches](0015-text-caches.md) | Glyph lookups and kerning remembered by `Gles2Renderer`, in tables that do not divide | not yet offered |
+| [0016 still placeholder](0016-still-placeholder.md) | `ImageView` without a URL: a still placeholder (it pulsed, so its screen never idled) | not yet offered |
 
 From kit `5f91c56` to `c8eec8b` the project built on upstream commits without local
 changes; the notes below are the record of the patches before that, and of later changes made

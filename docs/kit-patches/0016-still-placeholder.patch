@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 07:12:16 -0500
+Subject: [PATCH] UI: an ImageView without a URL shows a still placeholder
+
+The placeholder pulses while a picture loads. It also pulsed for a view with no URL, which never
+loads: every screen with one (a cast member without a photo, a card without a poster) changed in
+every frame, so the shell drew and presented it at the display rate for as long as it showed,
+instead of idling. With no URL the placeholder is now still, as after a failed load.
+
+LG B6 (CSWeb TV): a movie's details page whose cast has no photos, left alone for 10 s, took 1.81 s
+of the app's CPU (plus 0.21 s in the GPU driver's thread), presenting ~53 frames a second; now 0.66 s,
+with nothing presented.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ tests/unit/test_ui.cpp | 29 +++++++++++++++++++++++++++--
+ ui/src/widgets.cpp     |  4 +++-
+ 2 files changed, 30 insertions(+), 3 deletions(-)
+
+diff --git a/tests/unit/test_ui.cpp b/tests/unit/test_ui.cpp
+index b42ebf0..6bd66bb 100644
+--- a/tests/unit/test_ui.cpp
++++ b/tests/unit/test_ui.cpp
+@@ -32,12 +32,14 @@ class FakeRenderer : public render::Renderer {
+         Point baseline;
+     };
+     std::vector<Rect> fills, strokes, images;
++    std::vector<render::Color> fill_colors;  // of ills, in order
+     std::vector<Text> texts;
+     render::CanvasMapping map;
+ 
+     void set_logical_size(Size) override {}
+     void begin_frame(int, int) override {
+         fills.clear();
++        fill_colors.clear();
+         strokes.clear();
+         images.clear();
+         texts.clear();
+@@ -55,7 +57,10 @@ class FakeRenderer : public render::Renderer {
+         t_ = stack_.back();
+         stack_.pop_back();
+     }
+-    void fill_rect(const Rect &r, render::Color, float) override { fills.push_back(shift(r)); }
++    void fill_rect(const Rect &r, render::Color c, float) override {
++        fills.push_back(shift(r));
++        fill_colors.push_back(c);
++    }
+     void stroke_rect(const Rect &r, render::Color, float, float) override { strokes.push_back(shift(r)); }
+     void draw_image(render::TextureId, const Rect &dst, render::Color, const Rect &) override {
+         images.push_back(shift(dst));
+@@ -808,8 +813,28 @@ struct AnimatedImages : FakeImages {
+ };
+ }  // namespace
+ 
+-TEST("image view: an animation plays its frames at their own times, loops, and stops when told") {
++TEST("image view: the placeholder pulses while a picture loads, and is still without a URL") {
+     Env env;
++    FakeImages images;
++    env.ui.set_image_source(&images);
++    auto &none = env.ui.root().add<ImageView>("");
++    none.set_size(200, 300).set_align(Align::Start, Align::Start);
++    auto alpha_at = [&](double ms) {
++        env.frame(static_cast<float>(ms / 1000.0));
++        REQUIRE(!env.r.fill_colors.empty());
++        return env.r.fill_colors.back().a;
++    };
++    const float a0 = alpha_at(16), a1 = alpha_at(300);
++    CHECK_EQ(a0, a1);  // nothing to wait for: the same frame again
++    none.set_url("file:///poster.png");
++    const float b0 = alpha_at(16), b1 = alpha_at(300);
++    CHECK(none.state() == ImageView::State::Loading);
++    CHECK(b0 != b1);  // loading: it pulses
++    env.ui.root().remove_child(&none);  // cancels its load while images is alive
++    env.frame();
++}
++
++TEST("image view: an animation plays its frames at their own times, loops, and stops when told") {    Env env;
+     AnimatedImages images;
+     env.ui.set_image_source(&images);
+     auto &img = env.ui.root().add<ImageView>("file:///anim.gif");
+diff --git a/ui/src/widgets.cpp b/ui/src/widgets.cpp
+index e424f4d..2602668 100644
+--- a/ui/src/widgets.cpp
++++ b/ui/src/widgets.cpp
+@@ -538,7 +538,9 @@ void ImageView::draw(Ui &ui) {
+     }
+     const render::Color base = ui.theme().placeholder;
+     float a = 0.55f;
+-    if (state_ == State::Loading || state_ == State::Empty) {
++    // It pulses while a picture is coming. Without a URL none is: a still placeholder, so a screen with
++    // such a view (a cast member without a photo) is not drawn and presented again in every frame.
++    if (state_ == State::Loading || (state_ == State::Empty && !url_.empty())) {
+         a = 0.45f + 0.35f * (0.5f + 0.5f * std::sin(static_cast<float>(ui.now_ms()) * 0.005f + f.x * 0.01f));
+     }
+     r.fill_rect(f, ui.fade(base.with_alpha(base.a * a)), radius_);
