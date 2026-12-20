@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 04:50:45 -0500
+Subject: [PATCH] App: AppConfig::image_threads, images on worker threads of
+ their own
+
+Image downloads ran on the app's worker pool with everything else. A download
+waits on the network up to the image timeout, and an image host that resizes
+on request (wsrv.nl) takes 1-2 s for a size it has not cached yet: with a few
+of those every worker was busy, and the app's own requests queued behind
+posters. On the LG B6 (CSWeb TV, 4 workers) the player's TMDB runtime lookup
+was sent 8-12 s after it was asked for. With image_threads > 0 the shell
+gives the image service a pool of its own, joined at shutdown with the others.
+0 (the default) keeps images on the worker pool.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ app/include/wnk/app/app.hpp | 4 ++++
+ app/src/app.cpp             | 6 +++++-
+ docs/AGENT-APP-GUIDE.md     | 1 +
+ 3 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/app/include/wnk/app/app.hpp b/app/include/wnk/app/app.hpp
+index 9a23b2e..8b8ab1d 100644
+--- a/app/include/wnk/app/app.hpp
++++ b/app/include/wnk/app/app.hpp
+@@ -49,6 +49,10 @@ struct AppConfig {
+     std::string fallback_app_id;  // used when $APPID is not set (host runs)
+     std::string title = "wnk app";
+     size_t worker_threads = 2;
++    // Image downloads and decodes on threads of their own (0: on the worker pool with everything else).
++    // A download waits on the network, up to the image timeout: with a few slow image hosts every
++    // worker was busy and the app's own requests queued behind posters for seconds.
++    size_t image_threads = 0;
+     bool http = false;        // create the libcurl transport (dlopen) for HTTP(S) and image URLs
+     // A private HTTP cache on disk in front of that transport, for Context::http() and images
+     // (wnk/net/http_cache.hpp): it answers from disk only what the server's caching headers allow and
+diff --git a/app/src/app.cpp b/app/src/app.cpp
+index 9b6d432..87a0634 100644
+--- a/app/src/app.cpp
++++ b/app/src/app.cpp
+@@ -537,6 +537,7 @@ class Shell final : public Context {
+         // The shell's own short jobs (font search, Luna requests, speech) get a thread of their own: on
+         // the app's pool they queued behind poster downloads, and Japanese text stayed blank for 2 s.
+         shell_pool_ = std::make_unique<async::WorkerPool>(1);
++        if (config_.images && config_.image_threads > 0) image_pool_ = std::make_unique<async::WorkerPool>(config_.image_threads);
+         if (config_.http) {
+             http_ = net::make_curl_transport({}, &err);
+             if (!http_) WNK_LOGW("net", "no HTTP transport: %s", err.c_str());
+@@ -559,7 +560,7 @@ class Shell final : public Context {
+         if (config_.images) {
+             image::ImageServiceConfig ic;
+             ic.memory_bytes = config_.image_memory_bytes;
+-            images_ = std::make_unique<image::ImageService>(http_, *pool_, *dispatcher_, ic);
++            images_ = std::make_unique<image::ImageService>(http_, image_pool_ ? *image_pool_ : *pool_, *dispatcher_, ic);
+             textures_ = std::make_unique<image::ImageTextures>(*renderer_, config_.texture_bytes);
+             image_source_ = std::make_unique<ui::ServiceImageSource>(*images_, *textures_);
+             ui_->set_image_source(image_source_.get());
+@@ -1338,6 +1339,7 @@ class Shell final : public Context {
+                 const int budget = std::max(200, config_.shutdown_deadline_ms - 1000);
+                 if (!pool_->shutdown(std::chrono::milliseconds(budget))) WNK_LOGW("shutdown", "a worker ignored cancellation");
+                 if (!shell_pool_->shutdown(std::chrono::milliseconds(200))) WNK_LOGW("shutdown", "a shell worker ignored cancellation");
++                if (image_pool_ && !image_pool_->shutdown(std::chrono::milliseconds(200))) WNK_LOGW("shutdown", "an image worker ignored cancellation");
+             });
+         }
+         run_step("destroy UI", [this] {
+@@ -1377,6 +1379,7 @@ class Shell final : public Context {
+         if (sdl_) run_step("SDL_Quit", [] { SDL_Quit(); });
+         pool_.reset();
+         shell_pool_.reset();
++        image_pool_.reset();
+         dispatcher_.reset();
+         watchdog.cancel();
+         lifecycle_.dispatch(Event::Stopped, SDL_GetTicks());
+@@ -1421,6 +1424,7 @@ class Shell final : public Context {
+     std::unique_ptr<async::MainDispatcher> dispatcher_;
+     std::unique_ptr<async::WorkerPool> pool_;
+     std::unique_ptr<async::WorkerPool> shell_pool_;  // font search, Luna requests, speech
++    std::unique_ptr<async::WorkerPool> image_pool_;  // AppConfig::image_threads
+     std::shared_ptr<net::HttpTransport> http_;
+     std::shared_ptr<net::CachingTransport> http_cache_;  // the same object as http_ when the cache is on
+     std::unique_ptr<storage::KeyValueStore> store_;
+diff --git a/docs/AGENT-APP-GUIDE.md b/docs/AGENT-APP-GUIDE.md
+index dec6ff3..feb64eb 100644
+--- a/docs/AGENT-APP-GUIDE.md
++++ b/docs/AGENT-APP-GUIDE.md
+@@ -291,6 +291,7 @@ int main(int argc, char **argv) {
+ | `metrics_toggle` | `Action::Unknown` | e.g. `Action::Blue` to show the frame-time overlay. |
+ | `script_env_prefix` | `"WNK"` | Unique per app so host tests do not collide. |
+ | `worker_threads` | 2 | Raise only for a measured reason. |
++| `image_threads` | 0 | Images on the worker pool. Give them threads of their own (e.g. 4) when slow image hosts hold every worker and the app's own requests wait behind posters. |
+ | `image_memory_bytes` / `texture_bytes` | 48 MiB / 64 MiB | Raise only if posters are larger than the TV budget you measured. |
+ | `font_regular` / `font_bold` | Atkinson under `fonts/` | Leave these unless you bundle another OFL font and record it in `THIRD-PARTY-NOTICES.md`. |
+ 

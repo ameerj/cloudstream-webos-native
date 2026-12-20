@@ -21,6 +21,7 @@ it has no local changes; patches that do not apply leave it at the pinned commit
 | [0011 speed refused](0011-speed-refused.md) | `PlaybackSnapshot::speed_refused` / `speed_refused_why` | not yet offered |
 | [0012 re-select hint](0012-reselect-hint.md) | `MediaSource::hint_position`: a re-select opens an adaptive source once | not yet offered |
 | [0013 start speed](0013-start-speed.md) | `PlaybackOptions::speed` | not yet offered |
+| [0014 image threads](0014-image-threads.md) | `AppConfig::image_threads`: images on worker threads of their own | not yet offered |
 
 From kit `5f91c56` to `c8eec8b` the project built on upstream commits without local
 changes; the notes below are the record of the patches before that, and of later changes made
