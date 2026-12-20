@@ -132,6 +132,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void select_embedded_subtitle(int track);  // -1 turns off both embedded and file subtitles
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);
+    void open_subtitle_appearance(wnk::ui::Ui &ui);
     int64_t seek_us(bool controls_hidden) const;
     void save_position();
     void play_next(wnk::ui::Ui &ui);

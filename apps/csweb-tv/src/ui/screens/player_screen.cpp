@@ -17,6 +17,7 @@
 #include "ui/widgets/pill_button.hpp"
 #include "ui/widgets/seek_bar.hpp"
 #include "ui/widgets/sheet_row.hpp"
+#include "ui/widgets/subtitle_appearance.hpp"
 
 #include "wnk/log.hpp"
 #include "wnk/ui/forms.hpp"
@@ -193,8 +194,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         const int track = controller_->subtitle_track();
         return track < 0 ? SubtitleView::Cues{} : controller_->subtitle_store().active(track, at);
     });
-    const long long size = s_.settings->get_int(settings::kSubtitleSize, 100);
-    subs_view_->set_text_scale(0.055f * static_cast<float>(size > 0 && size <= 300 ? size : 100) / 100.0f);
+    apply_subtitle_appearance(*subs_view_, *s_.settings);
     subs_view_->set_text_style(s_.settings->get_bool(settings::kSubtitleBox, false) ? SubtitleView::TextStyle::Box
                                                                                       : SubtitleView::TextStyle::Outline);
 
@@ -1350,6 +1350,8 @@ void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
         select_external_subtitle(ui, static_cast<size_t>(f));
     } else if (const int t = player::key_number(key, "subs.track."); t >= 0) {
         if (controller_) select_embedded_subtitle(t);
+    } else if (key == "subs.appearance") {
+        open_subtitle_appearance(ui);
     } else if (key == "subs.sync") {
         open_subtitle_delay(ui);
     } else if (const double v = player::key_speed(key); v > 0) {
@@ -1463,6 +1465,22 @@ void PlayerScreen::auto_select_subtitles() {
     // Auto-start can beat the provider's subtitle events. Retry only if nothing matched and the
     // viewer has not made a choice (including Off).
     if (loading_) subs_auto_done_ = false;
+}
+
+void PlayerScreen::open_subtitle_appearance(Ui &ui) {
+    auto d = std::make_unique<GlassDialog>("Subtitle appearance", "Use Left and Right to change text size or color.");
+    d->set_scrim(false);
+    d->anchor_top_right({1920.0f - PlayerPanel::kWidth - 24, 60.0f});
+    auto &body = d->body();
+    auto &preview = body.add<Label>("Sample subtitle");
+    preview.set_bold(true).set_max_lines(1);
+    auto &first = add_subtitle_appearance_controls(body, *s_.settings, [this] {
+        apply_subtitle_appearance(*subs_view_, *s_.settings);
+    }, &preview);
+    style_form_rows(body);
+    d->add_button("Done");
+    ui.show_dialog(std::move(d));
+    ui.focus(&first);
 }
 
 void PlayerScreen::open_subtitle_delay(Ui &ui) {

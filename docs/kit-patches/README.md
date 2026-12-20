@@ -1,7 +1,7 @@
 # Kit patches
 
 The project builds on Native App Kit `7b87546fada139995f04a09170860b6aef8b0575` (CSWeb TV 1.1.0,
-2026-12-18) with this project's patches listed below applied on top. `external/webos-native-app-kit` is a
+2026-12-18) with this project's patches 0008-0020 applied on top. `external/webos-native-app-kit` is a
 checkout of that commit plus the `*.patch` files here, in name order, made or checked by
 `tools/fetch-kit.sh` (which holds the pinned commit; CI uses it too):
 
@@ -27,6 +27,7 @@ it has no local changes; patches that do not apply leave it at the pinned commit
 | [0017 collection whole lines](0017-collection-whole-lines.md) | `CollectionView` scrolls by whole lines: no cell cut at the start edge | not yet offered |
 | [0018 default ignorables](0018-default-ignorables.md) | Zero-width and other default-ignorable characters draw as nothing (`is_default_ignorable`) | not yet offered |
 | [0019 subtitle text area](0019-subtitle-text-area.md) | `SubtitleView::set_text_area`: text subtitles laid out in a part of the screen (beside a panel) | not yet offered |
+| [0020 subtitle text color](0020-subtitle-text-color.patch) | `SubtitleView::set_text_color`: change text cue foreground without tinting the outline, box or bitmap tracks | not yet offered |
 
 From kit `5f91c56` to `c8eec8b` the project built on upstream commits without local
 changes; the notes below are the record of the patches before that, and of later changes made

@@ -11,7 +11,7 @@
 //   seek time            android_tv_interface_{on,off}_seek_key   FullScreenPlayer
 //   show cast            show_cast_in_details_key ResultFragmentTv
 //   subtitle language    subs_auto_select         SubtitlesFragment.getAutoSelectLanguageTagIETF
-// plus the subtitle look the kit can draw (size and outline or box; CloudStream's SaveCaptionStyle
+// plus the subtitle look the kit can draw (size, color and outline or box; CloudStream's SaveCaptionStyle
 // has more, which SubtitleView does not support).
 #pragma once
 
@@ -41,6 +41,8 @@ inline constexpr const char *kTitleDetails = "csweb_title_details";  // what plu
 inline constexpr const char *kCastPhotos = "csweb_cast_photos";  // look missing ones up on TMDB; on by default
 inline constexpr const char *kSubtitleLang = "subs_auto_select";
 inline constexpr const char *kSubtitleSize = "csweb_subtitle_size";  // percent of the default size
+inline constexpr const char *kSubtitleColor = "csweb_subtitle_color";
+inline constexpr const char *kSubtitleGray = "csweb_subtitle_gray";  // equal RGB channels, 0–255
 inline constexpr const char *kSubtitleBox = "csweb_subtitle_box";    // dark box instead of an outline
 inline constexpr const char *kPreferDolbyVision = "csweb_prefer_dolby_vision";  // prioritize Dolby Vision streams
 inline constexpr const char *kPreferDolbyAtmos = "csweb_prefer_dolby_atmos";    // prioritize Dolby Atmos streams
