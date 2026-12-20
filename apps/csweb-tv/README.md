@@ -72,6 +72,12 @@ the comment at the top of each screen names the classes. Known differences:
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available).
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
+- Artwork is fetched at the size it is drawn where the image host can resize, as the user's Fire TV fork
+  does (ImageSizeInterceptor; `core::sized_image_url`, used by every image widget and the backdrop
+  blur): TMDB images at the smallest TMDB width at least as wide as the view, wsrv.nl images with
+  `w`/`h` of the view rounded up to 60 px, `fit=inside` and no enlargement (up to 1280 px; full-screen
+  backdrops keep the source size). Plugins link full-size artwork (TMDB `original`, wsrv.nl without a
+  size), which the app used to download whole and then shrink.
 - Plugin data (SharedPreferences, files) lives on tmpfs while the runtime runs and is copied to
   DB8 (blob "plugin-data", 2 MiB at most) and restored before the runtime starts. Plugin caches are
   not kept. Settings, library, repositories and plugins are in DB8.

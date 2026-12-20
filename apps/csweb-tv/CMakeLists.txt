@@ -51,6 +51,7 @@ add_library(csweb_core STATIC
         src/core/log_bundle.cpp
         src/core/share_server.cpp
         src/core/http_url.cpp
+        src/core/image_size_url.cpp
         src/core/sha256.cpp
         src/core/stall_sampler.cpp
         src/core/zip_check.cpp
@@ -150,7 +151,11 @@ endif ()
 
 # ---- tests (host) -----------------------------------------------------------------------------------
 if (WNK_BUILD_TESTS)
-    foreach (t sha256 zip_check repository runtime_types plugin_store runtime_client link_search episode_groups redact deep_link library home_pages dir_snapshot preferences provider_test profiles html_text log_bundle share_server http_url scrub video_fit suggestions cast_photos title_details settings_support load_hints dialog_image torrent proxy_pool proxy_rules core_dumps app_update runtime_install)
+    foreach (t sha256 zip_check repository runtime_types plugin_store runtime_client link_search episode_groups
+             redact deep_link library home_pages dir_snapshot preferences provider_test profiles html_text
+             log_bundle share_server http_url scrub video_fit suggestions cast_photos title_details settings_support
+             load_hints dialog_image torrent proxy_pool proxy_rules core_dumps app_update runtime_install
+             image_size_url)
         add_executable(csweb_test_${t} tests/test_${t}.cpp)
         target_include_directories(csweb_test_${t} PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
         target_compile_definitions(csweb_test_${t} PRIVATE CSWEB_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
@@ -222,6 +227,7 @@ add_executable(csweb-tv
         src/ui/widgets/seek_bar.cpp
         src/ui/widgets/sheet_row.cpp
         src/ui/widgets/side_menu.cpp
+        src/ui/widgets/sized_image_source.cpp
         src/ui/widgets/type_chips.cpp
         src/ui/widgets/watch_progress.cpp)
 target_link_libraries(csweb-tv PRIVATE csweb_core csweb_player wnk_app wnk_media_ui)
@@ -400,13 +406,13 @@ if (WNK_BUILD_TESTS)
     # Host tool: a stream URL through the player's source (tools/media_probe.cpp).
     add_executable(csweb-media-probe tools/media_probe.cpp)
     target_link_libraries(csweb-media-probe PRIVATE csweb_player)
-    add_executable(csweb_test_glass tests/test_glass.cpp src/ui/widgets/glass.cpp src/ui/theme/theme.cpp)
+    add_executable(csweb_test_glass tests/test_glass.cpp src/ui/widgets/glass.cpp src/ui/theme/theme.cpp src/core/image_size_url.cpp)
     target_include_directories(csweb_test_glass PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit" "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(csweb_test_glass PRIVATE wnk_app)
     add_test(NAME csweb.glass COMMAND csweb_test_glass)
 
     add_executable(csweb_test_pill_button tests/test_pill_button.cpp src/ui/widgets/pill_button.cpp src/ui/widgets/glass.cpp
-                   src/ui/widgets/icons.cpp src/ui/theme/theme.cpp)
+                   src/ui/widgets/icons.cpp src/ui/theme/theme.cpp src/core/image_size_url.cpp)
     target_include_directories(csweb_test_pill_button PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit" "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(csweb_test_pill_button PRIVATE wnk_app)
     target_compile_definitions(csweb_test_pill_button PRIVATE CSWEB_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
