@@ -162,4 +162,12 @@ void MergedSource::reset_interrupt() {
     for (auto &a : audio_) a->reset_interrupt();
 }
 
+bool MergedSource::set_speed(double speed, std::string *why) {
+    if (!video_->set_speed(speed, why)) return false;
+    for (auto &a : audio_) {
+        if (!a->set_speed(speed, why)) return false;
+    }
+    return true;
+}
+
 }  // namespace csweb::player

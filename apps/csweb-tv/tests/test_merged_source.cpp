@@ -66,6 +66,11 @@ struct FakeSource : MediaSource {
     }
     void interrupt() override {}
     void reset_interrupt() override {}
+    double speed = 1.0;
+    bool set_speed(double s, std::string *) override {
+        speed = s;
+        return true;
+    }
 };
 
 struct Fixture {
@@ -159,4 +164,14 @@ TEST("video_alone_when_audio_fails") {
     CHECK(!f.src->select(0, 1001, BackendCaps{}, &fmt, &error));
     CHECK(f.src->select(0, -1, BackendCaps{}, &fmt, &error));
     CHECK(!fmt.audio.has_value());
+}
+
+TEST("speed_reaches_every_stream") {
+    Fixture f;
+    std::string error;
+    CHECK(f.src->open("https://v", &error));
+    CHECK(f.src->set_speed(1.5, &error));
+    CHECK_EQ(f.video->speed, 1.5);
+    CHECK_EQ(f.a0->speed, 1.5);  // whichever audio stream is selected next is stretched too
+    CHECK_EQ(f.a1->speed, 1.5);
 }
