@@ -354,6 +354,7 @@ PanelPage subtitles_page(const SubtitlesInput &in) {
         }
         if (static_cast<int>(i) == in.file_shown) {
             r.mark = PanelRow::Mark::Check;
+            add(r.detail, "OK to turn off");
             page.focus = r.key;
             showing = r.title;
         }
@@ -372,6 +373,7 @@ PanelPage subtitles_page(const SubtitlesInput &in) {
         add(r.detail, upper(t.codec_label));
         if (in.file_shown < 0 && t.index == in.track_shown) {
             r.mark = PanelRow::Mark::Check;
+            add(r.detail, "OK to turn off");
             page.focus = r.key;
             showing = r.title;
         }

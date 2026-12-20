@@ -1347,9 +1347,10 @@ void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
     } else if (key == "subs.off") {
         select_embedded_subtitle(-1);
     } else if (const int f = player::key_number(key, "subs.file."); f >= 0) {
-        select_external_subtitle(ui, static_cast<size_t>(f));
+        if (external_sub_ == f) select_embedded_subtitle(-1);
+        else select_external_subtitle(ui, static_cast<size_t>(f));
     } else if (const int t = player::key_number(key, "subs.track."); t >= 0) {
-        if (controller_) select_embedded_subtitle(t);
+        if (controller_) select_embedded_subtitle(external_sub_ < 0 && controller_->subtitle_track() == t ? -1 : t);
     } else if (key == "subs.appearance") {
         open_subtitle_appearance(ui);
     } else if (key == "subs.sync") {

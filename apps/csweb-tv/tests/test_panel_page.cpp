@@ -237,6 +237,7 @@ TEST("subtitles: off, the provider's files, the video's tracks, then sync; the o
     p = subtitles_page(in);
     CHECK(find(p, "subs.file.1")->busy && find(p, "subs.file.1")->detail == "Loading\xE2\x80\xA6");
     CHECK(find(p, "subs.track.3")->mark == PanelRow::Mark::Check && p.focus == "subs.track.3");
+    CHECK(find(p, "subs.track.3")->detail.find("OK to turn off") != std::string::npos);
     CHECK(p.rows[0].mark == PanelRow::Mark::None);
     CHECK_EQ(find(p, "subs.sync")->detail, std::string("+0.5 s (later)"));
     CHECK_EQ(p.context, std::string("Showing eng  \xC2\xB7  delay +0.5 s"));
@@ -244,6 +245,8 @@ TEST("subtitles: off, the provider's files, the video's tracks, then sync; the o
     in.file_shown = 0;  // a file shown wins over the track the stream had on
     p = subtitles_page(in);
     CHECK(find(p, "subs.file.0")->mark == PanelRow::Mark::Check && find(p, "subs.track.3")->mark == PanelRow::Mark::None);
+    CHECK_EQ(find(p, "subs.file.0")->detail, std::string("OK to turn off"));
+    CHECK(find(p, "subs.track.3")->detail.find("OK to turn off") == std::string::npos);
 }
 TEST("subtitles: several files of one language are numbered") {
     SubtitlesInput in;
