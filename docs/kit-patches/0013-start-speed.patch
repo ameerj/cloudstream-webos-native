@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 02:41:21 -0500
+Subject: [PATCH] Media: PlaybackOptions::speed, the speed every open() starts
+ at
+
+An app that remembers the viewer's playback speed had to call set_speed()
+once the media was Ready, which reloaded the decoder (and, for DASH/HLS,
+fetched the first segments again) right at the start. do_open() now applies
+PlaybackOptions::speed after the source is open and before select(), under
+set_speed's rules (60 fps fed at most, sources that refuse, audio that
+cannot be stretched), and otherwise plays at 1x with speed_refused and its
+reason in the snapshot.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ docs/AGENT-APP-GUIDE.md                |  2 +-
+ media/include/wnk/media/controller.hpp |  7 +++--
+ media/src/controller.cpp               | 40 ++++++++++++++++++++++++--
+ tests/unit/test_media.cpp              | 39 +++++++++++++++++++++++++
+ 4 files changed, 82 insertions(+), 6 deletions(-)
+
+diff --git a/docs/AGENT-APP-GUIDE.md b/docs/AGENT-APP-GUIDE.md
+index c0a9059..dec6ff3 100644
+--- a/docs/AGENT-APP-GUIDE.md
++++ b/docs/AGENT-APP-GUIDE.md
+@@ -370,7 +370,7 @@ stubbing a lookalike.
+ | Styled ASS/SSA subtitles | `SubtitleView::set_ass_track` with the track's `ass_header` and `snapshot().info.fonts`, plus `set_clock`. Example D. |
+ | Subtitle file next to the video (`.srt`, `.vtt`, `.ass`) | `load_subtitle_file` on a worker, then `controller->add_subtitle_track`. Example D's `{"subs"}`. |
+ | Audio language / track menu | `snapshot().info.tracks` lists them; `set_audio_track(index)` while playing or paused; `snapshot().audio_track` is the one playing. Example D's `open_tracks`. |
+-| Playback speed (0.5x-2x) | `set_speed(s)` while playing or paused; `snapshot().speed` is the one in force. Files and VOD DASH/HLS; refused for live streams and where the fed frame rate would pass 60 fps. Audio is stereo while sped up. Example D's track menu. |
++| Playback speed (0.5x-2x) | `set_speed(s)` while playing or paused; `snapshot().speed` is the one in force, `snapshot().speed_refused` / `speed_refused_why` the latest one that was not. A remembered speed goes in `PlaybackOptions::speed` (no reload at the start). Files and VOD DASH/HLS; refused for live streams and where the fed frame rate would pass 60 fps. Audio is stereo while sped up. Example D's track menu. |
+ | Video quality menu (Auto + the renditions) | `snapshot().video_renditions` (DASH/HLS: width, height, bandwidth, codec, frame rate; the one on screen `playing`); `set_video_rendition(i)` while playing or paused pins one from the next segment boundary without stopping, `-1` goes back to automatic; `snapshot().video_rendition_pinned` is the choice in force. A picture larger than the decoder was loaded for reloads it at the position (a short gap). |
+ | Video visible behind the UI | `ui.set_clear_color(wnk::render::kTransparent)` while the player screen is showing. Restore with `std::nullopt` on hide. |
+ | Another app covering this one | `on_lifecycle`: `pause_and_release()` on `Suspended`, resume when `Resuming` returns to `Running`. |
+diff --git a/media/include/wnk/media/controller.hpp b/media/include/wnk/media/controller.hpp
+index 5be1b01..04cb71d 100644
+--- a/media/include/wnk/media/controller.hpp
++++ b/media/include/wnk/media/controller.hpp
+@@ -107,6 +107,9 @@ struct PlaybackOptions {
+     bool autoplay = true;          // start feeding as soon as the backend is loaded
+     int video_track = -2;          // -2: best, -1: none, else a stream index
+     int audio_track = -2;
++    // The speed every open() starts at (set_speed's rules), so a remembered speed costs no reload; a
++    // media that cannot play at it starts at 1x with snapshot().speed_refused saying why.
++    double speed = 1.0;
+     std::chrono::milliseconds full_backoff{8};  // wait after Full before retrying
+     // Never feed more than this far ahead of the playback clock, whatever the backend says. NDL v2
+     // was measured accepting a whole 15 s clip in 0.6 s without ever reporting Full (OLED65C1PTB,
+@@ -169,8 +172,8 @@ class PlaybackController {
+     // divides every timestamp by the speed, so the decoder plays at its own 1x. The decoder is
+     // reloaded (a short gap), as for an audio track. Refused, and logged, where the source cannot
+     // (live DASH/HLS, audio it cannot decode) or where the fed frame rate would pass 60 fps. Ignored
+-    // before Ready; a new open() starts at 1x. snapshot().speed says what is in force, and
+-    // snapshot().speed_refused why the latest one was not.
++    // before Ready; a new open() starts at PlaybackOptions::speed. snapshot().speed says what is in
++    // force, and snapshot().speed_refused why the latest one was not.
+     void set_speed(double speed);
+ 
+     // Adaptive sources: plays video rendition `index` of snapshot().video_renditions from the next
+diff --git a/media/src/controller.cpp b/media/src/controller.cpp
+index ac02dbd..2076227 100644
+--- a/media/src/controller.cpp
++++ b/media/src/controller.cpp
+@@ -597,8 +597,8 @@ void PlaybackController::Core::do_open(const std::string &uri) {
+     priming_ = true;
+     source_done_ = false;
+     eos_seen_ = false;
+-    source_->set_speed(1.0, nullptr);  // every open starts at 1x (snap_ below resets the speed)
+-    source_->set_video_rendition(-1, nullptr);  // and on automatic
++    source_->set_speed(1.0, nullptr);  // until the media is open (snap_ below resets the speed)
++    source_->set_video_rendition(-1, nullptr);  // every open starts on automatic
+     {
+         std::lock_guard<std::mutex> lock(mutex_);
+         snap_ = PlaybackSnapshot{};
+@@ -632,18 +632,52 @@ void PlaybackController::Core::do_open(const std::string &uri) {
+     const MediaInfo &info = source_->info();
+     const TrackInfo *v = options_.video_track == -2 ? info.best(TrackType::Video) : info.track(options_.video_track);
+     const TrackInfo *a = options_.audio_track == -2 ? info.best(TrackType::Audio) : info.track(options_.audio_track);
++    // PlaybackOptions::speed where the media allows it; else 1x, and the snapshot says why.
++    double speed = 1.0;
++    std::string refused;
++    auto too_fast = [&](double fps) {
++        char why[96];
++        std::snprintf(why, sizeof why, "%.0f fps video would be shown at %.0f fps", fps, fps * options_.speed);
++        return std::string(why);
++    };
++    if (options_.speed != 1.0) {
++        if (v != nullptr && v->frame_rate > 0 && v->frame_rate * options_.speed > kMaxFedFrameRate) {
++            refused = too_fast(v->frame_rate);
++        } else if (source_->set_speed(options_.speed, &refused)) {
++            speed = options_.speed;
++        }
++    }
+     StreamFormat format;
+     backend_->prepare(info, v, a);
+-    if (!source_->select(v != nullptr ? v->index : -1, a != nullptr ? a->index : -1, backend_->caps(), &format, &err)) {
++    auto select = [&] {
++        return source_->select(v != nullptr ? v->index : -1, a != nullptr ? a->index : -1, backend_->caps(), &format, &err);
++    };
++    bool selected = select();
++    if (selected && speed != 1.0 && format.video && format.video->frame_rate * speed > kMaxFedFrameRate) {
++        refused = too_fast(format.video->frame_rate);  // the demuxer knew the rate where the track did not
++        selected = false;
++    } else if (!selected && speed != 1.0) {
++        refused = err;
++    }
++    if (!selected && speed != 1.0) {
++        source_->set_speed(1.0, nullptr);
++        speed = 1.0;
++        selected = select();
++    }
++    if (!selected) {
+         fail("tracks not playable: " + err);
+         return;
+     }
++    if (!refused.empty()) WNK_LOGW(kCat, "speed %.2fx refused: %s; playing at 1x", options_.speed, refused.c_str());
+     source_ready_ = true;
+     {
+         std::lock_guard<std::mutex> lock(mutex_);
+         snap_.info = info;
+         for (const auto &e : external_subs_) snap_.info.tracks.push_back(e.first);
+         snap_.format = format;
++        snap_.speed = speed;
++        snap_.speed_refused = refused.empty() ? 0 : options_.speed;
++        snap_.speed_refused_why = refused;
+         snap_.duration_us = info.duration_us;
+         snap_.video_track = v != nullptr ? v->index : -1;
+         snap_.audio_track = a != nullptr ? a->index : -1;
+diff --git a/tests/unit/test_media.cpp b/tests/unit/test_media.cpp
+index e91bab1..321417a 100644
+--- a/tests/unit/test_media.cpp
++++ b/tests/unit/test_media.cpp
+@@ -1626,4 +1626,43 @@ TEST("controller: a rendition the speed would feed past 60 fps is refused; a new
+     CHECK_EQ(r.pc->snapshot().video_rendition_pinned, -1);
+     CHECK_EQ(r.source->pinned.load(), -1);
+     CHECK(r.pc->stop());
++}
++TEST("controller: PlaybackOptions::speed starts every open at that speed without a reload, or at 1x saying why") {
++    PlaybackOptions o;
++    o.speed = 1.5;
++    {
++        Rig r(std::make_unique<ScriptedSource>(60000000), true, o);
++        r.pc->open("x");
++        REQUIRE(r.wait([&] { return r.log->video.load() > 10 && r.pc->state() == PlayState::Playing; }));
++        CHECK_EQ(r.log->loads.load(), 1);
++        CHECK_EQ(r.log->loaded_speed_milli.load(), 1500);
++        CHECK_EQ(r.source->speed_milli.load(), 1500);
++        CHECK_EQ(r.pc->snapshot().speed, 1.5);
++        CHECK_EQ(r.pc->snapshot().speed_refused, 0.0);
++        CHECK(r.pc->stop());
++    }
++    {
++        auto src = std::make_unique<ScriptedSource>(60000000);
++        src->speed_ok = false;
++        Rig r(std::move(src), true, o);
++        r.pc->open("x");
++        REQUIRE(r.wait([&] { return r.log->video.load() > 10 && r.pc->state() == PlayState::Playing; }));
++        CHECK_EQ(r.log->loaded_speed_milli.load(), 1000);
++        CHECK_EQ(r.pc->snapshot().speed, 1.0);
++        CHECK_EQ(r.pc->snapshot().speed_refused, 1.5);
++        CHECK_EQ(r.pc->snapshot().speed_refused_why, std::string("scripted refusal"));
++        CHECK(r.pc->stop());
++    }
++    o.speed = 3.0;  // 25 fps x 3
++    {
++        Rig r(std::make_unique<ScriptedSource>(60000000), true, o);
++        r.pc->open("x");
++        REQUIRE(r.wait([&] { return r.log->video.load() > 10 && r.pc->state() == PlayState::Playing; }));
++        CHECK_EQ(r.log->loads.load(), 1);
++        CHECK_EQ(r.log->loaded_speed_milli.load(), 1000);
++        CHECK_EQ(r.source->speed_milli.load(), 1000);
++        CHECK_EQ(r.pc->snapshot().speed_refused, 3.0);
++        CHECK(r.pc->snapshot().speed_refused_why.find("75 fps") != std::string::npos);
++        CHECK(r.pc->stop());
++    }
+ }
+\ No newline at end of file
