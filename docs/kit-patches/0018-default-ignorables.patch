@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 08:15:41 -0500
+Subject: [PATCH] Render: zero-width and other default-ignorable characters
+ draw as nothing
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A zero-width space, a joiner, a bidi mark, a variation selector or any other default-ignorable code
+point drew the font's .notdef box with the box's width: NetMirror names its providers with a
+zero-width space first, so "​Netflix" showed as "□Netflix". These code points (Unicode's
+Default_Ignorable_Code_Point, `is_default_ignorable`) are now drawn and measured as nothing, kerning
+going across them as if they were absent, and are never looked up in the fallback fonts or reported
+as missing.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ .../include/wnk/render/gles2_renderer.hpp     |  3 ++-
+ render/gles2/src/gles2_renderer.cpp           | 21 ++++++++-------
+ render/include/wnk/render/font.hpp            |  5 ++++
+ render/src/font.cpp                           | 11 ++++++++
+ tests/integration/test_renderer_gl.cpp        | 27 +++++++++++++++++++
+ tests/unit/test_font.cpp                      | 15 +++++++++++
+ 6 files changed, 71 insertions(+), 11 deletions(-)
+
+diff --git a/render/gles2/include/wnk/render/gles2_renderer.hpp b/render/gles2/include/wnk/render/gles2_renderer.hpp
+index adba2ad..09169d4 100644
+--- a/render/gles2/include/wnk/render/gles2_renderer.hpp
++++ b/render/gles2/include/wnk/render/gles2_renderer.hpp
+@@ -174,9 +174,10 @@ class Gles2Renderer final : public Renderer {
+     struct Resolved {
+         FontId font;
+         const FontFace *face;
+-        int glyph;
++        int glyph;      // kIgnoredGlyph: a default-ignorable code point, which takes no room
+         float advance;  // at a pixel size of 1
+     };
++    static constexpr int kIgnoredGlyph = -1;
+     // The glyph for a character (from a fallback font if need be), remembered per font: stb_truetype
+     // searches the font's tables on every call, for every character drawn or measured in every frame.
+     Resolved resolve(FontId font, const FontFace &face, char32_t cp) const;
+diff --git a/render/gles2/src/gles2_renderer.cpp b/render/gles2/src/gles2_renderer.cpp
+index 584b6bd..9edd7bd 100644
+--- a/render/gles2/src/gles2_renderer.cpp
++++ b/render/gles2/src/gles2_renderer.cpp
+@@ -426,6 +426,9 @@ const Gles2Renderer::GlyphEntry *Gles2Renderer::glyph(FontId font, int glyph_ind
+ Gles2Renderer::Resolved Gles2Renderer::resolve(FontId font, const FontFace &face, char32_t cp) const {
+     const uint64_t key = (static_cast<uint64_t>(font) << 32) | static_cast<uint32_t>(cp);
+     if (const Resolved *hit = resolved_.find(key)) return *hit;
++    // Zero-width spaces, joiners, bidi marks and the like take no room and draw nothing (the font's
++    // .notdef box otherwise: "​Netflix" showed as "□Netflix").
++    if (is_default_ignorable(cp)) return resolved_.insert(key, Resolved{font, &face, kIgnoredGlyph, 0});
+     Resolved r = find_glyph(font, face, cp);
+     r.advance = r.face->advance(r.glyph, 1.0f);
+     return resolved_.insert(key, r);
+@@ -441,17 +444,13 @@ float Gles2Renderer::kerning(const Resolved &left, const Resolved &right) const
+ Gles2Renderer::Resolved Gles2Renderer::find_glyph(FontId font, const FontFace &face, char32_t cp) const {
+     const int g = face.glyph_index(cp);
+     if (g != 0 || cp < 0x20 || cp == 0xFFFD) return {font, &face, g, 0};
+-    // Joiners and selectors are invisible: not worth a fallback search.
+-    const bool invisible = (cp >= 0x200B && cp <= 0x200F) || (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0x2060 || cp == 0xFEFF;
+-    if (!invisible) {
+-        for (FontId fb : fallbacks_) {
+-            if (fb == font) continue;
+-            auto it = fonts_.find(fb);
+-            if (it == fonts_.end()) continue;
+-            if (const int h = it->second->glyph_index(cp); h != 0) return {fb, it->second.get(), h, 0};
+-        }
+-        if (reported_.insert(cp).second) missing_.push_back(cp);
++    for (FontId fb : fallbacks_) {
++        if (fb == font) continue;
++        auto it = fonts_.find(fb);
++        if (it == fonts_.end()) continue;
++        if (const int h = it->second->glyph_index(cp); h != 0) return {fb, it->second.get(), h, 0};
+     }
++    if (reported_.insert(cp).second) missing_.push_back(cp);
+     return {font, &face, 0, 0};
+ }
+ 
+@@ -469,6 +468,7 @@ float Gles2Renderer::draw_text(const TextStyle &style, Point baseline, std::stri
+     Resolved prev{kNoFont, nullptr, 0, 0};
+     for (char32_t cp : decode_utf8(utf8)) {
+         const Resolved r = resolve(style.font, face, cp);
++        if (r.glyph == kIgnoredGlyph) continue;  // as if absent: kerning goes across it
+         if (prev.glyph != 0 && prev.font == r.font) pen += kerning(prev, r) * px;
+         const GlyphEntry *e = glyph(r.font, r.glyph, px_size);
+         if (e != nullptr && e->width > 0) {
+@@ -491,6 +491,7 @@ float Gles2Renderer::measure_text(const TextStyle &style, std::string_view utf8)
+     Resolved prev{kNoFont, nullptr, 0, 0};
+     for (char32_t cp : decode_utf8(utf8)) {
+         const Resolved r = resolve(style.font, face, cp);
++        if (r.glyph == kIgnoredGlyph) continue;
+         if (prev.glyph != 0 && prev.font == r.font) width += kerning(prev, r) * px;
+         width += r.advance * px;
+         prev = r;
+diff --git a/render/include/wnk/render/font.hpp b/render/include/wnk/render/font.hpp
+index 18165b0..568033a 100644
+--- a/render/include/wnk/render/font.hpp
++++ b/render/include/wnk/render/font.hpp
+@@ -15,6 +15,11 @@ namespace wnk::render {
+ // Decode UTF-8. Invalid or truncated sequences become U+FFFD; overlong forms and surrogates are rejected.
+ std::vector<char32_t> decode_utf8(std::string_view text);
+ 
++// Unicode's Default_Ignorable_Code_Point: zero-width spaces and joiners, bidi marks, variation
++// selectors, the word joiner, the byte order mark, the soft hyphen, tags, Hangul fillers and the
++// like. Text draws and measures them as nothing (no .notdef box, no width).
++bool is_default_ignorable(char32_t codepoint);
++
+ struct FontMetrics {
+     float ascent = 0;    // pixels above the baseline (positive)
+     float descent = 0;   // pixels below the baseline (positive)
+diff --git a/render/src/font.cpp b/render/src/font.cpp
+index 928fab0..365eef8 100644
+--- a/render/src/font.cpp
++++ b/render/src/font.cpp
+@@ -72,6 +72,16 @@ std::vector<char32_t> decode_utf8(std::string_view s) {
+     return out;
+ }
+ 
++bool is_default_ignorable(char32_t c) {
++    // DerivedCoreProperties.txt, Default_Ignorable_Code_Point (Unicode 15.1).
++    if (c < 0xAD) return false;
++    return c == 0xAD || c == 0x34F || c == 0x61C || (c >= 0x115F && c <= 0x1160) || (c >= 0x17B4 && c <= 0x17B5) ||
++           (c >= 0x180B && c <= 0x180F) || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) ||
++           (c >= 0x2060 && c <= 0x206F) || c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF || c == 0xFFA0 ||
++           (c >= 0xFFF0 && c <= 0xFFF8) || (c >= 0x1BCA0 && c <= 0x1BCA3) || (c >= 0x1D173 && c <= 0x1D17A) ||
++           (c >= 0xE0000 && c <= 0xE0FFF);
++}
++
+ namespace {
+ 
+ constexpr size_t kMaxFontBytes = 64u << 20;  // refuse absurd inputs
+@@ -279,6 +289,7 @@ float FontFace::measure(std::string_view utf8, float pixel_size) const {
+     float width = 0;
+     int prev = 0;
+     for (char32_t cp : decode_utf8(utf8)) {
++        if (is_default_ignorable(cp)) continue;  // as if absent: kerning goes across it
+         const int g = glyph_index(cp);
+         if (prev != 0) width += kerning(prev, g, pixel_size);
+         width += advance(g, pixel_size);
+diff --git a/tests/integration/test_renderer_gl.cpp b/tests/integration/test_renderer_gl.cpp
+index 4eb79ee..8906970 100644
+--- a/tests/integration/test_renderer_gl.cpp
++++ b/tests/integration/test_renderer_gl.cpp
+@@ -357,6 +357,33 @@ TEST("text measured again (glyph and kerning caches) is what the font measures")
+     r.set_fallback_fonts({});
+ }
+ 
++TEST("default-ignorable code points draw as nothing and take no room") {
++    SKIP_WITHOUT_GL();
++    auto &r = *env().r;
++    const FontId f = r.load_font_file(kFontDir + "/AtkinsonHyperlegible-Regular.ttf");
++    REQUIRE(f != kNoFont);
++    const TextStyle s{f, 30, kWhite};
++    r.take_missing_codepoints();
++    // NetMirror names its providers with a zero-width space first ("​Netflix"); it drew as a box.
++    const std::string zw = "\xE2\x80\x8BNetflix\xE2\x81\xA0";
++    CHECK_EQ(r.measure_text(s, zw), r.measure_text(s, "Netflix"));
++    auto lit = [&](const std::string &text) {
++        frame();
++        r.clear(kTransparent);
++        r.draw_text(s, {4, 40}, text);
++        r.end_frame();
++        int n = 0;
++        for (int x = 0; x < 200; ++x) {
++            for (int y = 5; y < 50; ++y) n += pixel(x, y).a > 128 ? 1 : 0;
++        }
++        return n;
++    };
++    const int plain = lit("Netflix");
++    CHECK(plain > 50);
++    CHECK_EQ(lit(zw), plain);
++    CHECK(r.take_missing_codepoints().empty());  // nothing to look for in other fonts
++}
++
+ TEST("fallback fonts: a character the font lacks comes from the chain, else it is reported once") {
+     SKIP_WITHOUT_GL();
+     std::string cjk;
+diff --git a/tests/unit/test_font.cpp b/tests/unit/test_font.cpp
+index 95a366b..00905a5 100644
+--- a/tests/unit/test_font.cpp
++++ b/tests/unit/test_font.cpp
+@@ -67,6 +67,21 @@ TEST("measure is additive with kerning and scales with size") {
+     CHECK_EQ(face->measure("", 32), 0.0f);
+ }
+ 
++TEST("default-ignorable code points are known and take no room") {
++    for (char32_t c : {0xADu, 0x34Fu, 0x61Cu, 0x180Eu, 0x200Bu, 0x200Du, 0x200Fu, 0x202Eu, 0x2060u, 0x2064u, 0xFE0Fu,
++                       0xFEFFu, 0x3164u, 0xE0001u, 0xE0100u}) {
++        CHECK(is_default_ignorable(c));
++    }
++    for (char32_t c : {0x20u, 0x41u, 0xA0u, 0x2010u, 0x2028u, 0x2070u, 0x3000u, 0xFFFDu, 0x1F600u}) {
++        CHECK(!is_default_ignorable(c));
++    }
++    auto face = FontFace::from_file(kFontDir + "/AtkinsonHyperlegible-Regular.ttf");
++    REQUIRE(face != nullptr);
++    // "​Netflix" (a zero-width space first, as NetMirror names its providers), a word joiner, a ZWJ.
++    CHECK_EQ(face->measure("\xE2\x80\x8BNetflix", 32), face->measure("Netflix", 32));
++    CHECK_EQ(face->measure("AV\xE2\x81\xA0" "A\xE2\x80\x8D", 32), face->measure("AVA", 32));
++}
++
+ TEST("rasterize produces coverage for visible glyphs and nothing for space") {
+     auto face = FontFace::from_file(kFontDir + "/AtkinsonHyperlegible-Bold.ttf");
+     REQUIRE(face != nullptr);
