@@ -37,6 +37,7 @@ inline constexpr Color kTrack = Color::hex(0x777C88FF);         // the unfilled 
 inline constexpr Color kOk = Color::hex(0x8CF0C4FF);
 inline constexpr Color kWarn = Color::hex(0xFF9A62FF);
 inline constexpr Color kPlaceholder = Color::hex(0x31343CFF);
+inline constexpr Color kBadge = Color::hex(0x0B0D12C8);
 
 // Type scale (logical px at 1920x1080)
 inline constexpr float kHero = 104, kDisplay = 76, kTitle = 52, kHeadline = 42, kBody = 35, kLabel = 33,

@@ -188,11 +188,13 @@ HomeScreen::HomeScreen(app::Services &s) : MenuScreen("Home"), s_(s) {
     auto &place = add<wnk::ui::Row>(0);
     place.set_align(Align::End, Align::Start);
     place.set_padding({0, 30, 36, 0});
-    auto &corner = place.add<wnk::ui::Row>(14);
+    auto &corner = place.add<wnk::ui::Row>(32);
     corner.set_padding({28, 0, 0, 0});
     corner_ = &corner;
     clock_ = &corner.add<Label>("");
     clock_->set_bold(true).set_font_size(34).set_align(Align::Start, Align::Center);
+    clock_->set_padding({14, 6, 14, 6});
+    clock_->set_background(theme::kBadge, 14);
     provider_button_ = &corner.add<PillButton>("Source", "extensions", PillButton::Style::Ghost,
                                                [this](Ui &ui) { open_provider_picker(ui); }, 76);
     provider_button_->set_max_width(420);  // clear of the hero's poster, clock included
