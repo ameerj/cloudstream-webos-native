@@ -666,6 +666,7 @@ void PlayerScreen::populate_quality_badges(const runtime::Link &link, const wnk:
 }
 
 void PlayerScreen::show_controls() {
+    controls_dismissed_ = false;
     if (Ui *u = this->ui()) last_input_ms_ = u->now_ms();
 }
 
@@ -676,14 +677,23 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     if (!hidden && e.action == Action::Down && buttons_row_ != nullptr && ui.focused() != nullptr &&
         buttons_row_->is_ancestor_of(ui.focused())) {
         last_input_ms_ = ui.now_ms() - kControlsHideMs;
+        controls_dismissed_ = true;
         return true;
     }
-    show_controls();
     // From the timeline to play/pause, not to whichever button is nearest the middle.
     if (!hidden && e.action == Action::Down && ui.focused() == progress_) {
+        show_controls();
         ui.focus(pause_);
         return true;
     }
+    // Up on the progress bar, the top of the controls, closes them, also while paused (the bar is
+    // kept up then); the next key brings them back.
+    if (!hidden && e.action == Action::Up && ui.focused() == progress_) {
+        last_input_ms_ = ui.now_ms() - kControlsHideMs;
+        controls_dismissed_ = true;
+        return true;
+    }
+    show_controls();
     switch (e.action) {
         case Action::PlayPause:
             if (e.phase == Phase::Press) controller_->toggle_pause();
@@ -780,9 +790,10 @@ void PlayerScreen::update(Ui &ui, float dt) {
     const bool playing = s.state == PlayState::Playing;
     if (playing && !was_playing_) last_input_ms_ = ui.now_ms();
     was_playing_ = playing;
-    const bool keep = s.state == PlayState::Paused || s.state == PlayState::Ended || s.state == PlayState::Error ||
-                      s.state == PlayState::Stopped || ui.top_dialog() != nullptr || progress_->scrubbing();
-    const bool visible = keep || ui.now_ms() - last_input_ms_ < kControlsHideMs;
+    const bool keep = !controls_dismissed_ &&
+                      (s.state == PlayState::Paused || s.state == PlayState::Ended || s.state == PlayState::Error ||
+                       s.state == PlayState::Stopped || ui.top_dialog() != nullptr || progress_->scrubbing());
+    const bool visible = !up_next_ && (keep || ui.now_ms() - last_input_ms_ < kControlsHideMs);
     progress_->set_active(visible);
     update_controls(visible, dt);
     subs_view_->set_visible(up_next_ == nullptr);  // the card would lie over them
