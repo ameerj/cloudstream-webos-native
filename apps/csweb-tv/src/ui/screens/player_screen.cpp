@@ -1221,6 +1221,8 @@ void PlayerScreen::update(Ui &ui, float dt) {
     update_controls(visible, dt);
     subs_view_->set_visible(up_next_ == nullptr);  // the card would lie over them
     subs_view_->set_bottom_margin(0.07f + 0.16f * bar_->opacity());  // they move with the controls
+    // With the panel open, subtitles stay in the part of the picture left of it (they ran under it).
+    subs_view_->set_text_area(panel_->shown() ? wnk::Rect{0, 0, 1920 - PlayerPanel::kWidth, 1080} : wnk::Rect{});
 
     if (starter_hud_ && starter_hud_->visible()) {
         if (panel_->shown()) {
