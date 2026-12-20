@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <optional>
 #include <strings.h>
 #include <utility>
 
@@ -174,7 +175,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         b.set_align(Align::End, Align::Center);
         return b;
     };
-    tool("Sources", "link", "player.sources", [this](Ui &ui) { open_sources(ui); });
+    tool("Sources", "link", "player.sources", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Sources); });
     tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_subtitles(ui); });
     tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_tracks(ui); });
     tool("Resize", "aspect", "player.resize", [this](Ui &ui) { next_resize(ui); });
@@ -239,6 +240,11 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     skip_ = &skip_row.add<PillButton>("Skip loading", "skip", PillButton::Style::Primary, [this](Ui &ui) { start_best(ui); }, theme::kPillH);
     skip_->name = "player.skip";
     skip_->set_visible(false);
+
+    // The side panel, over everything else (the fork's SourcePanel).
+    panel_ = &add<PlayerPanel>([this](Ui &ui, const std::string &key) { panel_choice(ui, key); },
+                               [this](Ui &ui, PlayerPanel::Tab tab) { panel_->show(ui, tab, panel_page(tab), false); },
+                               [this](Ui &ui) { close_panel(ui, true); });
 }
 
 PlayerScreen::~PlayerScreen() {
@@ -264,6 +270,11 @@ void PlayerScreen::on_hide(Ui &ui) {
 bool PlayerScreen::on_back(Ui &ui) {
     if (up_next_ != nullptr) {
         hide_up_next(ui);
+        return true;
+    }
+    // Back closes the panel, and only the panel.
+    if (panel_->shown() && panel_->tabs_shown()) {
+        close_panel(ui, true);
         return true;
     }
     probes_.cancel();
@@ -375,7 +386,9 @@ void PlayerScreen::update_skip() {
     skip_->set_text("Skip loading (" + std::to_string(usable) + ")");
     skip_->set_visible(true);
     if (was_hidden) {
-        if (Ui *u = this->ui()) u->focus(skip_);
+        // Not away from a source the viewer is looking at in the panel beside.
+        Ui *u = this->ui();
+        if (u && !(u->focused() != nullptr && panel_->is_ancestor_of(u->focused()))) u->focus(skip_);
     }
 }
 
@@ -602,6 +615,7 @@ void PlayerScreen::play_link(Ui &ui, size_t index) {
     current_ = index;
     skip_->set_visible(false);
     playback_start_ms_ = 0;
+    first_frame_ms_ = 0;
     populate_quality_badges(links_[index], nullptr);
     if (player::is_torrent(links_[index])) {
         begin_torrent(ui, index);
@@ -756,14 +770,17 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
                 probes_.learn(current_, d, w, h);
                 sources_dirty_ = true;
             }
-            variants_ = snap.info.video_variants;
-            if (reopen_at_us_ != kNoTime) {
-                // Opened again for another quality: continue there (a live stream rejoins its edge).
-                if (snap.info.duration_us != kNoTime) controller_->seek(reopen_at_us_);
-                reopen_at_us_ = kNoTime;
-            }
-            // GeneratorPlayer.getPos: continue where the viewer stopped (not past 95 %).
-            if (!resumed_) {
+            // GeneratorPlayer.getPos: continue where the viewer stopped (not past 95 %). A link
+            // switched to for its length starts there too, not where the wrong video was; one the
+            // viewer switched to goes on from where the other was (the fork's SourcePanel).
+            if (switch_at_us_ != kNoTime) {
+                const int64_t at = std::exchange(switch_at_us_, kNoTime);
+                resumed_ = true;
+                if (snap.info.duration_us != kNoTime) {
+                    WNK_LOGI(kCat, "player: going on at %lld s on the source switched to", static_cast<long long>(at / 1000000));
+                    controller_->seek(at);
+                }
+            } else if (!resumed_) {
                 resumed_ = true;
                 if (episode_start_ms_ < 0) episode_start_ms_ = s_.library->get().start_position_ms(target_.provider, target_.data);
                 const int64_t start = episode_start_ms_;
@@ -978,29 +995,40 @@ void PlayerScreen::show_controls() {
 }
 
 bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
-    if (!controller_ || e.phase == Phase::Release || up_next_ != nullptr) return false;
+    if (e.phase == Phase::Release || up_next_ != nullptr) return false;
+    // The remote's colour keys open the panel's tabs, in their order (red: Sources, the fork's S key),
+    // and close it again.
+    const auto tab = e.action == Action::Red      ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
+                                                  : std::nullopt;
+    if (tab && started_) {
+        if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == *tab) close_panel(ui, false);
+        else open_panel(ui, *tab);
+        return true;
+    }
+    if (!controller_) return false;
+    const bool panel = panel_->shown() && panel_->tabs_shown();
     const bool hidden = !controls_shown_;
     // Down on the bar's bottom row hides it at once (issue #44).
-    if (!hidden && e.action == Action::Down && buttons_row_ != nullptr && ui.focused() != nullptr &&
+    if (!panel && !hidden && e.action == Action::Down && buttons_row_ != nullptr && ui.focused() != nullptr &&
         buttons_row_->is_ancestor_of(ui.focused())) {
         last_input_ms_ = ui.now_ms() - kControlsHideMs;
         controls_dismissed_ = true;
         return true;
     }
     // From the timeline to play/pause, not to whichever button is nearest the middle.
-    if (!hidden && e.action == Action::Down && ui.focused() == progress_) {
+    if (!panel && !hidden && e.action == Action::Down && ui.focused() == progress_) {
         show_controls();
         ui.focus(pause_);
         return true;
     }
     // Up on the progress bar, the top of the controls, closes them, also while paused (the bar is
     // kept up then); the next key brings them back.
-    if (!hidden && e.action == Action::Up && ui.focused() == progress_) {
+    if (!panel && !hidden && e.action == Action::Up && ui.focused() == progress_) {
         last_input_ms_ = ui.now_ms() - kControlsHideMs;
         controls_dismissed_ = true;
         return true;
     }
-    show_controls();
+    if (!panel) show_controls();
     switch (e.action) {
         case Action::PlayPause:
             if (e.phase == Phase::Press) controller_->toggle_pause();
@@ -1009,6 +1037,11 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
         case Action::Pause: controller_->pause(); return true;
         case Action::Rewind: controller_->seek_relative(-seek_us(hidden)); return true;
         case Action::FastForward: controller_->seek_relative(seek_us(hidden)); return true;
+        default: break;
+    }
+    // With the panel open the other keys are its own.
+    if (panel) return false;
+    switch (e.action) {
         case Action::Confirm:
             // OK on the progress bar (when not scrubbing, which OK ends) pauses or resumes, as with
             // the bar hidden.
@@ -1056,7 +1089,8 @@ void PlayerScreen::update(Ui &ui, float dt) {
         retry_pending_ = false;
         if (current_ < links_.size()) play_link(ui, current_);
     }
-    if (ended_pending_) {
+    // Let a subtitle or episode dialog return focus before replacing the panel with the countdown.
+    if (ended_pending_ && !ui.top_dialog()) {
         ended_pending_ = false;
         if (duration_us_ != kNoTime) position_us_ = duration_us_;
         save_position();
@@ -1070,11 +1104,16 @@ void PlayerScreen::update(Ui &ui, float dt) {
         if (ui.now_ms() >= start_wait_until_ms_ || choice.worth_waiting_for().empty()) pick_start(ui, choice);
     }
     check_sources(ui);
+    // The panel follows what changed: links arriving, lengths read, the link starting.
+    if (panel_->shown()) panel_->set_page(ui, panel_page(panel_->tab()));
     if (!controller_) return;
     const PlaybackSnapshot s = controller_->snapshot();
     position_us_ = s.position_us;
     if (s.duration_us > 0) duration_us_ = s.duration_us;
     if (watch_start(ui, s) || !controller_) return;
+    if (first_frame_ms_ == 0 && s.state == PlayState::Playing && !s.buffering && s.position_us != kNoTime) {
+        first_frame_ms_ = ui.now_ms();
+    }
     if (s.state == PlayState::Playing) {
         if (playback_start_ms_ == 0) playback_start_ms_ = ui.now_ms();
         if (ui.now_ms() - last_save_ms_ > 10000) {
@@ -1107,20 +1146,23 @@ void PlayerScreen::update(Ui &ui, float dt) {
     // The bar stays while paused, ended or failed, over a dialog and while scrubbing. Opening and
     // seeking do not hold it (the spinner shows those): with slow sources it stayed up for 20 s.
     // The countdown restarts when playback starts or resumes, not only on a key press (issue #44).
+    // It hides while the side panel is open.
     const bool playing = s.state == PlayState::Playing;
     if (playing && !was_playing_) last_input_ms_ = ui.now_ms();
     was_playing_ = playing;
     const bool keep = !controls_dismissed_ &&
                       (s.state == PlayState::Paused || s.state == PlayState::Ended || s.state == PlayState::Error ||
                        s.state == PlayState::Stopped || ui.top_dialog() != nullptr || progress_->scrubbing());
-    const bool visible = !up_next_ && (keep || ui.now_ms() - last_input_ms_ < kControlsHideMs);
+    const bool visible = !panel_->shown() && !up_next_ && (keep || ui.now_ms() - last_input_ms_ < kControlsHideMs);
     progress_->set_active(visible);
     update_controls(visible, dt);
     subs_view_->set_visible(up_next_ == nullptr);  // the card would lie over them
     subs_view_->set_bottom_margin(0.07f + 0.16f * bar_->opacity());  // they move with the controls
 
     if (starter_hud_ && starter_hud_->visible()) {
-        if (playback_start_ms_ > 0) {
+        if (panel_->shown()) {
+            starter_hud_->set_opacity(0.0f);  // under the panel
+        } else if (playback_start_ms_ > 0) {
             const double elapsed = ui.now_ms() - playback_start_ms_;
             if (elapsed < 4000) {
                 starter_hud_->set_opacity(1.0f);
@@ -1133,7 +1175,7 @@ void PlayerScreen::update(Ui &ui, float dt) {
         } else {
             starter_hud_->set_opacity(1.0f);
         }
-        starter_hud_->set_opacity(std::max(starter_hud_->opacity(), bar_->opacity()));
+        if (!panel_->shown()) starter_hud_->set_opacity(std::max(starter_hud_->opacity(), bar_->opacity()));
     }
     update_up_next(ui);
 }
@@ -1170,29 +1212,59 @@ std::string PlayerScreen::info_text(bool live) const {
     return text;
 }
 
-void PlayerScreen::open_sources(Ui &ui) {
-    auto d = std::make_unique<GlassDialog>("Sources", loading_ ? "Still loading links…" : std::string());
-    Dialog *dlg = d.get();
-    auto &list = d->add_list();
-    View *current = nullptr;
-    for (size_t i : player::sort_links(links_, link_preferences(s_))) {
-        const auto &l = links_[i];
-        auto &b = static_cast<SheetRow &>(list.add_child(make_link_row(l, errored_.count(i) != 0, [this, dlg, i](Ui &u) {
-            dlg->dismiss(u);
-            if (player::playable(links_[i])) {
-                errored_.erase(i);
-                started_ = true;
-                auto_picked_ = false;
-                play_link(u, i);
-            }
-        })));
-        b.set_checked(i == current_);
-        b.name = "sources." + std::to_string(i);
-        if (i == current_) current = &b;
+void PlayerScreen::open_panel(Ui &ui, PlayerPanel::Tab tab) {
+    if (!panel_->shown() || !panel_->tabs_shown()) {
+        View *f = ui.focused();
+        panel_return_ = f != nullptr && buttons_row_->is_ancestor_of(f) ? f : pause_;
     }
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-    if (current) ui.focus(current);
+    panel_->show(ui, tab, panel_page(tab), true);
+}
+
+void PlayerScreen::close_panel(Ui &ui, bool show_bar) {
+    if (!panel_->shown()) return;
+    ui.focus(panel_return_ != nullptr ? panel_return_ : pause_);
+    panel_->hide();
+    if (show_bar) show_controls();
+}
+
+player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
+    player::SourcesInput in;
+    in.links = links_;
+    for (size_t i = 0; i < links_.size(); i++) in.probes.push_back(probes_.at(i));
+    in.order = player::sort_links(links_, link_preferences(s_));
+    in.failed = errored_;
+    in.current = started_ ? current_ : SIZE_MAX;
+    in.started = first_frame_ms_ > 0;
+    in.loading = loading_;
+    in.expected_ms = expected_ms_;
+    return player::sources_page(in, link_choice());
+}
+
+void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
+    if (const size_t i = player::source_index(key); i < links_.size()) {
+        choose_source(ui, i);
+    }
+}
+
+void PlayerScreen::choose_source(Ui &ui, size_t i) {
+    const runtime::Link &link = links_[i];
+    if (!player::playable(link)) {
+        ui.toast("This source cannot be played here: " + player::unsupported_reason(link) + ".", 3500);
+        return;
+    }
+    // The one playing already: the panel has done its job (the fork's SourcePanel).
+    if (i == current_ && started_ && !errored_.count(i)) {
+        if (first_frame_ms_ > 0) close_panel(ui, false);
+        return;
+    }
+    // Another source of the same video goes on from where this one was.
+    if (link_started_ && position_us_ != kNoTime && position_us_ > 0) switch_at_us_ = position_us_;
+    errored_.erase(i);
+    started_ = true;
+    start_wait_until_ms_ = 0;
+    auto_picked_ = false;  // the viewer's choice: never switched away from
+    WNK_LOGI(kCat, "sources: the viewer picked link %zu %s", i, link.name.c_str());
+    play_link(ui, i);
 }
 
 void PlayerScreen::open_subtitles(Ui &ui) {
@@ -1464,6 +1536,7 @@ void PlayerScreen::play_next(Ui &ui) {
 
 void PlayerScreen::show_up_next(Ui &ui) {
     if (up_next_ != nullptr) return;
+    close_panel(ui, false);
     up_next_ = &add<Column>(24);
     up_next_->set_align(Align::End, Align::End);
     up_next_->set_padding({0, 0, theme::kSafeX, 64});
