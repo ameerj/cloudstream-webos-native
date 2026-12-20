@@ -6,11 +6,10 @@
 #include "wnk/ui/forms.hpp"
 
 #include <algorithm>
-#include <iterator>
 
 namespace csweb::ui {
 namespace {
-constexpr int kSizes[] = {75, 100, 125, 150, 175, 200};
+constexpr int kMinSize = 50, kMaxSize = 250;
 struct TextColor {
     const char *name;
     uint32_t rgba;
@@ -22,7 +21,7 @@ constexpr TextColor kColors[] = {
 
 int size_percent(const settings::SettingsStore &st) {
     const auto saved = st.get_int(settings::kSubtitleSize, 100);
-    return saved > 0 && saved <= 300 ? static_cast<int>(saved) : 100;
+    return saved > 0 && saved <= 300 ? static_cast<int>(std::clamp<long long>(saved, kMinSize, kMaxSize)) : 100;
 }
 
 const TextColor &text_color(const settings::SettingsStore &st) {
@@ -39,7 +38,7 @@ void apply_subtitle_appearance(wnk::media::SubtitleView &view, const settings::S
         .set_text_color(wnk::render::Color::hex(text_color(st).rgba));
 }
 
-wnk::ui::Choice &add_subtitle_appearance_controls(wnk::ui::Column &list, settings::SettingsStore &st,
+wnk::ui::Slider &add_subtitle_appearance_controls(wnk::ui::Column &list, settings::SettingsStore &st,
                                                   std::function<void()> on_change, wnk::ui::Label *preview) {
     using namespace wnk::ui;
     auto refresh_preview = [preview, &st] {
@@ -52,20 +51,14 @@ wnk::ui::Choice &add_subtitle_appearance_controls(wnk::ui::Column &list, setting
         if (on_change) on_change();
     };
 
-    std::vector<int> sizes(std::begin(kSizes), std::end(kSizes));
-    const int saved = size_percent(st);
-    if (!std::binary_search(sizes.begin(), sizes.end(), saved))
-        sizes.insert(std::lower_bound(sizes.begin(), sizes.end(), saved), saved);
-    std::vector<std::string> labels;
-    for (int s : sizes) labels.push_back(std::to_string(s) + "%");
-    const int selected = static_cast<int>(std::lower_bound(sizes.begin(), sizes.end(), saved) - sizes.begin());
-    auto &size = list.add<Choice>("Text size", labels, selected, [&st, sizes, changed](Ui &, int i) {
-        st.set(settings::kSubtitleSize, sizes.at(i));
+    auto &size = list.add<Slider>("Text size", kMinSize, kMaxSize, 1, size_percent(st), [&st, changed](Ui &, float v) {
+        st.set(settings::kSubtitleSize, static_cast<int>(v));
         changed();
     });
+    size.set_format([](float v) { return std::to_string(static_cast<int>(v)) + "%"; });
     size.name = "settings.sub_size";
 
-    labels.clear();
+    std::vector<std::string> labels;
     for (const auto &color : kColors) labels.emplace_back(color.name);
     list.add<Choice>("Text color", labels, static_cast<int>(&text_color(st) - kColors), [&st, changed](Ui &, int i) {
         st.set(settings::kSubtitleColor, kColors[i].name);
