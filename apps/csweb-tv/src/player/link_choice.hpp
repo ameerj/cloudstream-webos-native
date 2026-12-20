@@ -9,11 +9,15 @@
 //     Sources list shows them under "Different video"): they are not picked, not tried as the next
 //     link and not counted; nothing is hidden before one fits, so a wrong runtime never hides all;
 //   - the pick is the best ranked link known to fit, else the one nearest the expected runtime
-//     (within 3x), else the best ranked;
+//     (within 3x), else the best ranked; last-resort links (a negative source priority: Castle) only
+//     when no other is left, and they never start playback early;
 //   - before the first pick the player waits briefly for the lengths of the links ranked above the
 //     first that fits (or of the best few when none fits yet);
 //   - a link the player picked itself that turns out to have another length is switched for one that
-//     fits (at most twice per episode); links the viewer picked are left alone.
+//     fits (at most twice per episode); links the viewer picked are left alone;
+//   - with auto start, playback starts as soon as a usable link is known to fit, without waiting for
+//     the remaining links (or for Skip loading), and a link the player picked that does not start
+//     playing within 20 s is given up for the next.
 #pragma once
 
 #include <cstddef>
@@ -27,12 +31,15 @@ inline constexpr size_t kStartProbedLinks = 3;   // waited for above the first l
 inline constexpr size_t kProbedLinks = 6;        // waited for while none fits yet
 inline constexpr double kStartWaitMs = 4000;     // the longest the first pick waits for lengths
 inline constexpr int kMaxWrongDurationSwitches = 2;
+// A link the player picked itself that has not started playing by then is given up for the next.
+inline constexpr double kPlaybackStartTimeoutMs = 20000;
 
 // What is known about one link.
 struct LinkState {
-    bool usable = false;      // playable and not failed (CloudStream's shouldUseLink)
-    int64_t duration_ms = 0;  // its length when known, else 0
-    bool pending = false;     // its length is still being read
+    bool usable = false;       // playable and not failed (CloudStream's shouldUseLink)
+    int64_t duration_ms = 0;   // its length when known, else 0
+    bool pending = false;      // its length is still being read
+    bool last_resort = false;  // a negative source priority (Castle): picked only when nothing else is left
 };
 
 struct ChoiceOptions {
@@ -70,6 +77,9 @@ class LinkChoice {
     std::optional<size_t> replacement_for(size_t playing) const;
     // Links whose lengths are worth waiting for before the first pick.
     std::vector<size_t> worth_waiting_for() const;
+    // A usable link is known to fit: playback may start without waiting for the remaining links
+    // (GeneratorPlayer.autoSkipLoadingIfVerified).
+    bool auto_start_ready() const;
 
  private:
     std::optional<Pick> preferred(const std::vector<size_t> &among) const;

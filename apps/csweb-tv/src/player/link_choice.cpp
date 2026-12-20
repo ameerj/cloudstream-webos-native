@@ -54,7 +54,13 @@ std::vector<size_t> LinkChoice::hidden() const {
     return out;
 }
 
-std::optional<LinkChoice::Pick> LinkChoice::preferred(const std::vector<size_t> &among) const {
+std::optional<LinkChoice::Pick> LinkChoice::preferred(const std::vector<size_t> &among_all) const {
+    // Last-resort links only if nothing else is left.
+    std::vector<size_t> among;
+    for (size_t i : among_all) {
+        if (!at(i).last_resort) among.push_back(i);
+    }
+    if (among.empty()) among = among_all;
     if (among.empty()) return std::nullopt;
     if (!options_.check_durations) return Pick{among.front(), Why::Best};
     for (size_t i : among) {
@@ -81,10 +87,13 @@ std::optional<LinkChoice::Pick> LinkChoice::next_after(size_t current) const {
 
 std::optional<size_t> LinkChoice::replacement_for(size_t playing) const {
     if (!options_.hide_wrong || !differs(playing)) return std::nullopt;
+    std::optional<size_t> last_resort;
     for (size_t i : usable()) {
-        if (i != playing && fits(i)) return i;
+        if (i == playing || !fits(i)) continue;
+        if (!at(i).last_resort) return i;
+        if (!last_resort) last_resort = i;
     }
-    return std::nullopt;
+    return last_resort;
 }
 
 std::vector<size_t> LinkChoice::worth_waiting_for() const {
@@ -100,6 +109,12 @@ std::vector<size_t> LinkChoice::worth_waiting_for() const {
         if (at(links[k]).pending) out.push_back(links[k]);
     }
     return out;
+}
+
+bool LinkChoice::auto_start_ready() const {
+    if (reference_ms_ <= 0) return false;
+    const std::vector<size_t> links = usable();
+    return std::any_of(links.begin(), links.end(), [this](size_t i) { return !at(i).last_resort && fits(i); });
 }
 
 const char *why_text(LinkChoice::Why why) {

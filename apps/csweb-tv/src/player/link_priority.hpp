@@ -2,9 +2,9 @@
 //
 // Which link plays first, as CloudStream's PlayerGeneratorViewModel.sortLinks orders them with the
 // default quality profile (QualityDataHelper.getLinkPriority): the priority of the Qualities entry
-// closest to the link's quality (144p 0 … 2160p 8, unknown 4) plus the source priority (1 unless
-// the user changed it), highest first, ties in arrival order. A link at AUTO_SKIP_PRIORITY or above
-// starts playback before loading ends.
+// closest to the link's quality (144p 0 … 2160p 8, unknown 4) plus the source priority (1, or a
+// built-in one as in the CloudStream fork for Fire TV: Castle -10), highest first, ties in arrival
+// order. A link at AUTO_SKIP_PRIORITY or above starts playback before loading ends.
 #pragma once
 
 #include "runtime/runtime_types.hpp"
@@ -16,6 +16,15 @@ namespace csweb::player {
 
 inline constexpr int kAutoSkipPriority = 10;
 inline constexpr int kDefaultSourcePriority = 1;
+
+// The source priority of a link's source (ExtractorLink.source): built in for a few
+// (QualityDataHelper.BUILT_IN_SOURCE_PRIORITIES of the fork), else kDefaultSourcePriority. Castle
+// (CineStream) is -10: it looks titles up by name and nearly always plays another video than the
+// one chosen. CSWeb has no per-source priorities of its own yet; the user's would win over these.
+int source_priority(const runtime::Link &link);
+// A negative source priority: a last resort, never picked by the player itself (first pick, next
+// link, auto start, Skip loading) while another link is left (player/link_choice).
+bool is_last_resort(const runtime::Link &link);
 
 struct LinkPreferences {
     bool prefer_dolby_vision = true;

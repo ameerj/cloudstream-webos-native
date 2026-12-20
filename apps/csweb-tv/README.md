@@ -70,8 +70,12 @@ the comment at the top of each screen names the classes. Known differences:
   moved to the front, else the same place in its row. Returning to the side menu restores the tab
   that opened the page.
 - Links are ordered with CloudStream's default quality profile; per-profile priorities, hidden
-  sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
-  play (CloudStream's torrent server is not available).
+  sources and quality profiles are not built yet. Torrent and magnet playback requires the bundled
+  TorrServer. As in the fork, some sources have a
+  built-in source priority: Castle (CineStream), which looks titles up by name and nearly always
+  plays another video, is -10, so it ranks last and is a "last resort": never picked by the player
+  itself (first pick, Skip loading, next link, auto start) while another usable link is left
+  ("last resort, not picked:" in the "start:" line).
 - Link probes measure duration and resolution before playback, using the same headers and proxy as the player.
 - The length an episode or movie should be is the plugin's runtime (Episode.runTime, a movie's
   duration), else TMDB's, as in the fork (ExpectedRuntimeLookup): by the TMDB or IMDb id found in
