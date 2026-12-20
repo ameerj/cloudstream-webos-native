@@ -82,6 +82,7 @@ add_library(csweb_core STATIC
         src/search/cast_photos.cpp
         src/search/title_details.cpp
         src/search/title_lookup.cpp
+        src/search/card_year_lookup.cpp
         src/search/suggestions.cpp
         src/search/tmdb.cpp
         src/net/proxy_pool.cpp
@@ -155,7 +156,7 @@ if (WNK_BUILD_TESTS)
              redact deep_link library home_pages dir_snapshot preferences provider_test profiles html_text
              log_bundle share_server http_url scrub video_fit suggestions cast_photos title_details settings_support
              load_hints dialog_image torrent proxy_pool proxy_rules core_dumps app_update runtime_install
-             image_size_url)
+             card_year_lookup image_size_url)
         add_executable(csweb_test_${t} tests/test_${t}.cpp)
         target_include_directories(csweb_test_${t} PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
         target_compile_definitions(csweb_test_${t} PRIVATE CSWEB_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
