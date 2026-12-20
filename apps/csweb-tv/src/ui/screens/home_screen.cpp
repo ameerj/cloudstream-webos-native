@@ -517,6 +517,7 @@ void HomeScreen::refresh(Ui &ui) {
     const std::string stored = wanted_provider();
     if (s_.runtime->state() == runtime::RuntimeClient::State::Failed) {
         show_message("The plugin runtime could not start: " + s_.runtime->last_error(), StateAction::None);
+        phase_ = Phase::RuntimeFailed;
         provider_button_->set_text("Source");
         return;
     }
@@ -547,6 +548,21 @@ void HomeScreen::refresh(Ui &ui) {
         show_message(stored + (failed ? " did not load." : " is not installed any more."),
                      failed ? StateAction::Retry : StateAction::ChooseSource);
         provider_button_->set_text("Source");
+        return;
+    }
+    // A runtime restart is not a source error. Clear its message when this provider returns,
+    // keeping any fresh rows and their focus rather than starting the page over.
+    if (phase_ == Phase::RuntimeFailed && !want.empty() && want == provider_) {
+        if (!fresh_ || rows_.empty()) {
+            load(ui, want);
+            return;
+        }
+        provider_button_->set_text(provider_);
+        phase_ = Phase::Ready;
+        if (can_resume() && keep_resume_) show_resume_hero();
+        else if (page_hero_) show_hero(page_hero_->details);
+        else if (kept_) show_hero(kept_->details);
+        else show_item_as_hero(rows_.front()->items.front());
         return;
     }
     // Other plugins coming and going leave the page alone; so does a message about this source, which

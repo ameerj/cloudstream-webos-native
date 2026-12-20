@@ -84,7 +84,7 @@ class HomeScreen : public MenuScreen {
     void pick_hero();
     void show_hero(const runtime::Details &d);
     void open_provider_picker(wnk::ui::Ui &ui);
-    enum class Phase { Loading, Message, Ready };
+    enum class Phase { Loading, Message, RuntimeFailed, Ready };
     enum class StateAction { None, Extensions, ChooseSource, Retry };  // Retry comes with Choose a source
     std::string wanted_provider() const;  // the stored choice, loaded or not; "" for none
     void clear_page();                    // the source's rows and featured title go
