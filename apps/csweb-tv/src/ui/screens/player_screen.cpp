@@ -4,6 +4,7 @@
 #include "core/guard.hpp"
 #include "core/http_url.hpp"
 #include "core/redact.hpp"
+#include "player/expected_runtime.hpp"
 #include "player/link_priority.hpp"
 #include "player/media_factory.hpp"
 #include "settings/preferences.hpp"
@@ -241,6 +242,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
 }
 
 PlayerScreen::~PlayerScreen() {
+    runtime_cancel_.cancel();
     save_position();
     stop_playback();
 }
@@ -262,6 +264,7 @@ bool PlayerScreen::on_back(Ui &ui) {
         hide_up_next(ui);
         return true;
     }
+    runtime_cancel_.cancel();
     save_position();
     stop_playback();
     return false;
@@ -269,6 +272,7 @@ bool PlayerScreen::on_back(Ui &ui) {
 
 void PlayerScreen::begin() {
     begun_ = true;
+    look_up_runtime();
     links_ = std::move(target_.links);
     const int chosen = std::exchange(target_.link, -1);
     target_.links.clear();  // this one's, as the search is, not the next episode's (target_ is copied for it)
@@ -310,6 +314,36 @@ void PlayerScreen::search_changed(bool tell) {
         if (tell && !search_->ok() && !error.empty() && error != "Cancelled") u->toast(error, 4000);
         if (!started_) start_best(*u);
     }
+}
+
+void PlayerScreen::look_up_runtime() {
+    if (const int64_t ms = player::plugin_runtime_ms(target_.runtime_min); ms > 0) {
+        expected_ms_ = ms;
+        WNK_LOGI(kCat, "runtime: expected %s (from the plugin)", player::duration_label(ms).c_str());
+        return;
+    }
+    if (!s_.expected_runtime || !player::tmdb_type(target_.show.type)) {
+        WNK_LOGI(kCat, "runtime: none from the plugin, not looked up (%s)",
+                 s_.expected_runtime ? target_.show.type.c_str() : "no network");
+        return;
+    }
+    player::RuntimeQuery q;
+    q.movie = target_.movie;
+    q.ids = player::ids_in_data(target_.data);
+    q.title = target_.title;
+    q.year = target_.show.year;
+    q.season = target_.season;
+    q.episode = target_.episode;
+    WNK_LOGI(kCat, "runtime: none from the plugin, asking TMDB (%s, tmdb %s, imdb %s, year %d)", q.movie ? "movie" : "episode",
+             q.ids.tmdb.empty() ? "-" : q.ids.tmdb.c_str(), q.ids.imdb.empty() ? "-" : q.ids.imdb.c_str(), q.year);
+    runtime_pending_ = true;
+    s_.expected_runtime->look_up(q, runtime_cancel_.token(), life_.weak(), [this](int64_t ms, const std::string &how) {
+        runtime_pending_ = false;
+        if (ms > 0) expected_ms_ = ms;
+        sources_dirty_ = true;
+        const std::string what = ms > 0 ? "expected " + player::duration_label(ms) : std::string("unknown");
+        WNK_LOGI(kCat, "runtime: %s from TMDB %s", what.c_str(), how.c_str());
+    });
 }
 
 void PlayerScreen::links_changed() {
@@ -1136,6 +1170,7 @@ void PlayerScreen::play_next(Ui &ui) {
     t.subtitle = n.name;
     t.season = n.season;
     t.episode = n.episode;
+    t.runtime_min = n.run_time;
     WNK_LOGI(kCat, "player: next episode");
     s_.router->replace_player(ui, t);
 }
@@ -1197,6 +1232,7 @@ void PlayerScreen::play_episode(Ui &ui, size_t index) {
     t.subtitle = n.name;
     t.season = n.season;
     t.episode = n.episode;
+    t.runtime_min = n.run_time;
     t.queue.assign(t.episodes.begin() + static_cast<std::ptrdiff_t>(index) + 1, t.episodes.end());
     s_.router->replace_player(ui, t);
 }

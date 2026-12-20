@@ -42,6 +42,8 @@ struct PlayTarget {
     std::shared_ptr<runtime::LinkSearch> search;
     std::vector<runtime::Link> links;
     int link = -1;
+    bool movie = false;    // no episode: a movie's (or other single item's) dataUrl
+    int runtime_min = 0;   // the plugin's runtime: the episode's runTime or the movie's duration (0 unknown)
 };
 
 class Router {

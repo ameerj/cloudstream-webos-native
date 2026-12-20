@@ -73,6 +73,10 @@ the comment at the top of each screen names the classes. Known differences:
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available).
 - Link probes measure duration and resolution before playback, using the same headers and proxy as the player.
+- The length an episode or movie should be is the plugin's runtime (Episode.runTime, a movie's
+  duration), else TMDB's, as in the fork (ExpectedRuntimeLookup): by the TMDB or IMDb id found in
+  the link data (CineStream's is JSON with both; the runtime passes it unchanged), else by a TMDB
+  search for the title and year. Kept for the session ("runtime:" in events.log).
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream

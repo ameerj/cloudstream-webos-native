@@ -20,6 +20,11 @@
 #include "wnk/media/device_caps.hpp"
 #include "wnk/net/http.hpp"
 
+namespace csweb::player {
+class LinkProber;
+class ExpectedRuntimeLookup;
+}
+
 namespace csweb::app {
 
 class Router;
@@ -29,6 +34,9 @@ struct Services {
     runtime::RuntimeClient *runtime = nullptr;
     torrent::TorrentService *torrent = nullptr;
     net::ProxyPool *proxy = nullptr;  // the proxy for chosen providers' videos (Settings → Network)  // torrent and magnet links (a bundled TorrServer)
+    player::LinkProber *prober = nullptr;  // finds each link's length before it plays (player/link_probe)
+    // How long an episode or movie should be, from TMDB (player/expected_runtime); null without a network stack.
+    player::ExpectedRuntimeLookup *expected_runtime = nullptr;
     plugins::PluginManager *plugins = nullptr;
     plugins::PluginDataStore *plugin_data = nullptr;
     settings::SettingsStore *settings = nullptr;

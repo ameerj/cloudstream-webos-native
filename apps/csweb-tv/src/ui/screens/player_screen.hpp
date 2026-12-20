@@ -22,6 +22,7 @@
 #include "app/router.hpp"
 #include "player/link_priority.hpp"
 #include "player/media_factory.hpp"
+#include "player/link_probe.hpp"
 #include "player/subtitle_file.hpp"
 #include "player/video_fit.hpp"
 #include "settings/proxy_rules.hpp"
@@ -76,6 +77,8 @@ class PlayerScreen : public wnk::ui::Screen {
     // Opens `link` in a new player, through `proxy` when not empty: a free one of `country`, or the
     // user's own when `country` is empty.
     void open_link(wnk::ui::Ui &ui, const runtime::Link &link, const std::string &proxy, const std::string &country);
+    // How long this episode or movie should be: the plugin's runtime, else TMDB's (player/expected_runtime).
+    void look_up_runtime();
     void poll_torrent(wnk::ui::Ui &ui);  // the torrent's seeds, peers and speed on the control bar
     void next_mirror(wnk::ui::Ui &ui);
     void no_links(const std::string &why, bool link_hints = true);
@@ -115,6 +118,10 @@ class PlayerScreen : public wnk::ui::Screen {
     core::Signal::Subscription search_sub_;
     size_t taken_ = 0, subtitles_taken_ = 0;  // how much of what it found is in links_ and subtitles_
     bool begun_ = false;
+    int64_t expected_ms_ = 0;    // the plugin's or TMDB's runtime, 0 unknown
+    bool runtime_pending_ = false;  // TMDB has not answered yet (auto start waits for it before starting unchecked)
+    wnk::async::CancellationSource runtime_cancel_;
+    bool sources_dirty_ = false;     // lengths, links or failures changed: check_sources
     bool loading_ = true;
     bool started_ = false;   // a link was chosen (GeneratorPlayer.isPlayerActive)
     size_t current_ = SIZE_MAX;
