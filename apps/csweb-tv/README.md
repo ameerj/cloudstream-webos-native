@@ -91,6 +91,19 @@ the comment at the top of each screen names the classes. Known differences:
   lengths of better ranked sources. A source the player picked that turns out to be of another
   length is replaced by one that fits (at most twice), from where the episode resumed; sources the
   viewer picks are left alone. Logged as "sources:", "start:", "next:" and "switch:".
+- Auto start (Settings → Player → "Start once a suitable source is found", on by default; the fork's
+  AutoSkipLoading): playback starts with the first seemingly valid source, without waiting for
+  loading to end, for Skip loading or for the lengths of better ranked sources ("auto start:"): the
+  best ranked source whose video could be read and that fits the reference; when there is no
+  reference (no runtime from the plugin or TMDB, once TMDB has answered, and no majority among the
+  sources), the best ranked source whose video could be read at all (live streams too). Last-resort
+  sources never start it. A later majority of another length still switches an automatically
+  picked source away ("switch:"), and the panel lists the other sources as they come.
+  A source the player picked that has not started playing 20 s after it was opened is marked failed
+  and the next is tried, if there is one ("watchdog:"). A source whose length could not be read in
+  20 s (a slow server; a probe that fails at once is a broken link) counts as of unknown length: once
+  no length is still being read and none fits, auto start does not wait for the remaining links
+  either (CineStream went on loading links for two more minutes) and starts the best ranked source.
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream

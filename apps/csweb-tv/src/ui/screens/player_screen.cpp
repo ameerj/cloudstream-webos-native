@@ -385,11 +385,14 @@ player::LinkChoice PlayerScreen::link_choice() const {
         states[i].duration_ms = p.duration_ms;
         states[i].pending = player::probeable(links_[i]) && !p.finished();
         states[i].last_resort = player::is_last_resort(links_[i]);
+        states[i].timed_out = p.timed_out;
+        states[i].opened = p.state == player::LinkProbe::State::Done;
     }
     player::ChoiceOptions o;
     o.hide_wrong = settings::hide_wrong_duration_sources(*s_.settings);
-    o.check_durations = o.hide_wrong;
+    o.check_durations = o.hide_wrong || settings::auto_start_matching_source(*s_.settings);
     o.expected_ms = expected_ms_;
+    o.expected_pending = runtime_pending_;
     return player::LinkChoice(std::move(states), player::sort_links(links_, link_preferences(s_)), o);
 }
 
@@ -482,6 +485,34 @@ void PlayerScreen::check_sources(Ui &ui) {
     logged_hidden_ = hidden;
     update_skip();
 
+    // GeneratorPlayer.autoSkipLoadingIfVerified: a link's video could be read and has the right
+    // length (or, with no length to compare with, could be read at all), so neither the remaining
+    // links nor the lengths of better ranked ones are waited for (as if Skip loading had been pressed
+    // on it). Also ends a wait for lengths that Skip loading or the end of loading began.
+    if (!started_ && settings::auto_start_matching_source(*s_.settings)) {
+        if (const auto pick = choice.auto_start_pick()) {
+            if (pick->why == player::LinkChoice::Why::Fits) {
+                WNK_LOGI(kCat, "auto start: link %zu is %s long as expected, not waiting for the other links (%zu found)",
+                         pick->index, player::duration_label(choice.reference_ms()).c_str(), links_.size());
+            } else {
+                WNK_LOGI(kCat, "auto start: link %zu could be read and there is no runtime to check it against, "
+                         "not waiting for the other links (%zu found)", pick->index, links_.size());
+            }
+            start_pick(ui, choice, *pick);
+            return;
+        }
+    }
+    // A link's length could not be read in time (a slow server) and nothing else is being measured:
+    // its length is unknown, and the remaining links (minutes, for some plugins) are not waited for.
+    if (!started_ && loading_ && start_wait_until_ms_ == 0 && settings::auto_start_matching_source(*s_.settings)) {
+        if (const auto slow = choice.unknown_length_start()) {
+            WNK_LOGI(kCat, "auto start: the length of link %zu %s could not be read in time and no other link fits; "
+                     "not waiting for the other links (%zu found)", *slow, links_[*slow].name.c_str(), links_.size());
+            start_best(ui);
+            return;
+        }
+    }
+
     // GeneratorPlayer.switchAwayFromWrongDuration: only a link the player picked, at most twice.
     if (!auto_picked_ || !started_ || up_next_ || current_ >= links_.size() || wrong_switches_ >= player::kMaxWrongDurationSwitches) return;
     const auto replacement = choice.replacement_for(current_);
@@ -496,6 +527,39 @@ void PlayerScreen::check_sources(Ui &ui) {
     // Not the same video: from where the episode resumed, not where the wrong one was.
     resumed_ = false;
     play_link(ui, *replacement);
+}
+
+bool PlayerScreen::watch_start(Ui &ui, const PlaybackSnapshot &s) {
+    if (link_started_ || link_opened_ms_ == 0) return false;
+    // Started: the position moved on while playing (the first frames were shown), or the viewer paused.
+    if (s.state == PlayState::Playing && !s.buffering && s.position_us != kNoTime) {
+        if (link_progress_from_us_ == kNoTime) link_progress_from_us_ = s.position_us;
+        else if (s.position_us - link_progress_from_us_ >= 1000000) link_started_ = true;
+    } else if (s.state == PlayState::Paused || s.state == PlayState::Ended) {
+        link_started_ = true;
+    } else if (s.state == PlayState::Seeking) {
+        link_progress_from_us_ = kNoTime;  // the resume seek moves the position
+    }
+    if (link_started_) {
+        WNK_LOGI(kCat, "player: link %zu playing %.1f s after it was opened", current_, (ui.now_ms() - link_opened_ms_) / 1000);
+        return false;
+    }
+    // GeneratorPlayer.watchPlaybackStart: only a link the player picked, only with auto start.
+    if (!auto_picked_ || !settings::auto_start_matching_source(*s_.settings)) return false;
+    if (ui.now_ms() - link_opened_ms_ < player::kPlaybackStartTimeoutMs) return false;
+    link_opened_ms_ = 0;
+    const std::string name = current_ < links_.size() ? links_[current_].name : std::string();
+    if (!link_choice().next_after(current_)) {
+        WNK_LOGI(kCat, "watchdog: link %zu %s has not started in %.0f s (%s); no other link to try", current_, name.c_str(),
+                 player::kPlaybackStartTimeoutMs / 1000, play_state_name(s.state));
+        return false;
+    }
+    WNK_LOGI(kCat, "watchdog: link %zu %s has not started in %.0f s (%s): trying the next link", current_, name.c_str(),
+             player::kPlaybackStartTimeoutMs / 1000, play_state_name(s.state));
+    ui.toast("This source did not start; trying the next one.", 3000);
+    errored_.insert(current_);
+    next_mirror(ui);
+    return true;
 }
 
 void PlayerScreen::no_links(const std::string &why, bool link_hints) {
@@ -642,6 +706,9 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     proxy_country_ = country;
     torrent_hash_.clear();
     torrent_info_->set_visible(false);
+    link_opened_ms_ = ui.now_ms();
+    link_started_ = false;
+    link_progress_from_us_ = kNoTime;
     WNK_LOGI(kCat, "playing link %zu: %s %s (%s)", current_, link.name.c_str(), runtime::quality_label(link.quality).c_str(),
              player::is_adaptive(link) ? "adaptive" : "ffmpeg");
     tracks_.clear();
@@ -980,6 +1047,7 @@ void PlayerScreen::update(Ui &ui, float dt) {
     const PlaybackSnapshot s = controller_->snapshot();
     position_us_ = s.position_us;
     if (s.duration_us > 0) duration_us_ = s.duration_us;
+    if (watch_start(ui, s) || !controller_) return;
     if (s.state == PlayState::Playing) {
         if (playback_start_ms_ == 0) playback_start_ms_ = ui.now_ms();
         if (ui.now_ms() - last_save_ms_ > 10000) {
@@ -1456,6 +1524,7 @@ void PlayerScreen::open_episodes(Ui &ui) {
 void PlayerScreen::pause_for_background() {
     save_position();
     if (!controller_) return;
+    if (!link_started_) link_opened_ms_ = 0;  // not this link's fault: no start watchdog for it
     const PlayState st = controller_->state();
     resume_on_return_ = st == PlayState::Playing || st == PlayState::Seeking;
     controller_->pause_and_release();

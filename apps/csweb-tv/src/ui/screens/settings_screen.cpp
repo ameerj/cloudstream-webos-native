@@ -239,6 +239,10 @@ SettingsScreen::SettingsScreen(app::Services &s) : MenuScreen("Settings"), s_(s)
         st->set(settings::kHideWrongDuration, on);
     }).set_description("Move mismatches to Different video once a matching source is found")
       .name = "settings.hide_wrong_duration";
+    player.add<Toggle>("Start once a suitable source is found", settings::auto_start_matching_source(*st),
+                     [st](Ui &, bool on) { st->set(settings::kAutoStartMatching, on); })
+        .set_description("Play the first suitable source without waiting for other links")
+        .name = "settings.auto_start";
     choice_row(player, "Seek time with controls shown", seek_options(), seek_index(st->get_int(settings::kSeekOn, 10)),
                      [st](Ui &, int i) { st->set(settings::kSeekOn, kSeekValues[i]); })
         .name = "settings.seek_on";

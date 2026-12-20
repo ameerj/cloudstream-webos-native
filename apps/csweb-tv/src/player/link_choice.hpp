@@ -16,8 +16,12 @@
 //   - a link the player picked itself that turns out to have another length is switched for one that
 //     fits (at most twice per episode); links the viewer picked are left alone;
 //   - with auto start, playback starts as soon as a usable link is known to fit, without waiting for
-//     the remaining links (or for Skip loading), and a link the player picked that does not start
-//     playing within 20 s is given up for the next.
+//     the remaining links (or for Skip loading) or for the lengths of better ranked ones; when there is
+//     no length to compare with (no runtime from the plugin or TMDB and no majority among the
+//     sources), as soon as a usable link's video could be read; a link the player picked that does not
+//     start playing within 20 s is given up for the next;
+//   - a link whose length could not be read in time counts as of unknown length: when nothing fits
+//     and no length is still being read, auto start does not wait for the remaining links either.
 #pragma once
 
 #include <cstddef>
@@ -40,17 +44,20 @@ struct LinkState {
     int64_t duration_ms = 0;   // its length when known, else 0
     bool pending = false;      // its length is still being read
     bool last_resort = false;  // a negative source priority (Castle): picked only when nothing else is left
+    bool timed_out = false;    // its length could not be read in time (a slow server, not a broken link)
+    bool opened = false;       // its video could be read (the probe finished; its length may be unknown: live)
 };
 
 struct ChoiceOptions {
     bool hide_wrong = true;       // Settings: hide sources whose length does not match
     bool check_durations = true;  // lengths decide the pick (either length setting is on)
     int64_t expected_ms = 0;      // the plugin's or TMDB's runtime, 0 unknown
+    bool expected_pending = false;  // TMDB has not answered yet: the runtime may still become known
 };
 
 class LinkChoice {
  public:
-    enum class Why { Fits, Nearest, Best };
+    enum class Why { Fits, Nearest, Best, Opened };
     struct Pick {
         size_t index;
         Why why;
@@ -80,6 +87,16 @@ class LinkChoice {
     // A usable link is known to fit: playback may start without waiting for the remaining links
     // (GeneratorPlayer.autoSkipLoadingIfVerified).
     bool auto_start_ready() const;
+    // With auto start, the link to start right away, without waiting for the remaining links or for
+    // the lengths of better ranked ones: the best ranked usable link (not a last resort) known to fit;
+    // or, when there is no length to compare with and TMDB has answered, the best ranked one whose
+    // video could be read (the first seemingly valid source). None otherwise.
+    std::optional<Pick> auto_start_pick() const;
+    // No usable link fits and none is still being measured, but the length of a usable link that is
+    // not a last resort could not be read in time (its probe timed out: a slow server, which the
+    // player can still play): its length counts as unknown and playback may start without waiting
+    // for the remaining links, which can take minutes. That link, best ranked first; none otherwise.
+    std::optional<size_t> unknown_length_start() const;
 
  private:
     std::optional<Pick> preferred(const std::vector<size_t> &among) const;

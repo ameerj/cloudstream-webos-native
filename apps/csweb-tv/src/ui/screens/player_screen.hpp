@@ -3,8 +3,9 @@
 // The player (designs 05 and 06), behaving like CloudStream's GeneratorPlayer:
 //   - it asks the provider for the links of what was chosen (loadLinks) and shows them arriving,
 //     with "Skip loading (n)" once one is usable;
-//   - when loading ends (or the viewer skips, or a link reaches AUTO_SKIP_PRIORITY) it plays the best
-//     link (player/link_priority.hpp);
+//   - when loading ends (or the viewer skips, or a link reaches AUTO_SKIP_PRIORITY, or a link of the
+//     right length is found, or with no length known one that can be read) it plays the best link
+//     (player/link_priority.hpp, player/link_choice);
 //   - a link that fails is marked and the next one is tried (nextMirror); none left: "No links found";
 //   - Sources, Subtitles (the plugin's subtitle files and the stream's own tracks) and Audio are
 //     chosen from the controls;
@@ -75,7 +76,13 @@ class PlayerScreen : public wnk::ui::Screen {
     // "start: link 3 … (its length fits; …)", with the better ranked links passed over and why.
     void log_pick(const char *what, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) const;
     void update_skip();  // "Skip loading (n)"
+    // After lengths, links or failures changed: logs what is hidden and why, starts playback once a
+    // link of the right length is known (auto start), and switches away from an automatically picked
+    // link of another length.
     void check_sources(wnk::ui::Ui &ui);
+    // Auto start: an automatically picked link that has not started playing in time is given up;
+    // true when the next link was opened instead.
+    bool watch_start(wnk::ui::Ui &ui, const wnk::media::PlaybackSnapshot &s);
     void play_link(wnk::ui::Ui &ui, size_t index);
     // Opens `link` (links_[current_], or a torrent link turned into its local stream) in the player.
     void start_link(wnk::ui::Ui &ui, const runtime::Link &link);
@@ -143,6 +150,9 @@ class PlayerScreen : public wnk::ui::Screen {
     bool sources_dirty_ = false;     // lengths, links or failures changed: check_sources
     int64_t logged_reference_ms_ = 0;
     std::set<size_t> logged_hidden_;
+    double link_opened_ms_ = 0;      // the playing link was opened then (0: not watched)
+    bool link_started_ = false;      // it has played (its position moved on)
+    int64_t link_progress_from_us_ = wnk::media::kNoTime;
     bool loading_ = true;
     bool started_ = false;   // a link was chosen (GeneratorPlayer.isPlayerActive)
     size_t current_ = SIZE_MAX;

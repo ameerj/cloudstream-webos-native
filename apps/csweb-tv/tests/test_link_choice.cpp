@@ -95,6 +95,32 @@ TEST("playback may start early once a usable link is known to fit") {
     CHECK(LinkChoice({known(45), known(22), known(21)}, {0, 1, 2}, ChoiceOptions{}).auto_start_ready());
 }
 
+TEST("auto start takes the first seemingly valid link without waiting for better ranked ones") {
+    // A runtime to check against: the best ranked link that fits, though a better ranked one is still
+    // being measured; never a last resort.
+    auto fit = LinkChoice({unknown(true), known(45), known(22), known(23)}, {0, 1, 2, 3}, expecting(22)).auto_start_pick();
+    CHECK_EQ(fit.value().index, size_t(2));
+    CHECK(fit->why == LinkChoice::Why::Fits);
+    CHECK(!LinkChoice({castle(22), unknown(true)}, {0, 1}, expecting(22)).auto_start_pick());
+    CHECK(!LinkChoice({known(45), unknown(true)}, {0, 1}, expecting(22)).auto_start_pick());
+    // No runtime from the plugin or TMDB and no majority: the first link whose video could be read.
+    LinkState live = unknown();
+    live.opened = true;  // read, without a length
+    auto open = LinkChoice({unknown(true), failed(22), known(45)}, {0, 1, 2}, ChoiceOptions{}).auto_start_pick();
+    CHECK_EQ(open.value().index, size_t(2));
+    CHECK(open->why == LinkChoice::Why::Opened);
+    CHECK_EQ(LinkChoice({unknown(true), live}, {0, 1}, ChoiceOptions{}).auto_start_pick().value().index, size_t(1));
+    // Not before TMDB has answered, not a link whose probe failed, not a last resort.
+    ChoiceOptions asking;
+    asking.expected_pending = true;
+    CHECK(!LinkChoice({known(45)}, {0}, asking).auto_start_pick());
+    CHECK(!LinkChoice({unknown(), unknown(true)}, {0, 1}, ChoiceOptions{}).auto_start_pick());
+    CHECK(!LinkChoice({castle(45), unknown(true)}, {0, 1}, ChoiceOptions{}).auto_start_pick());
+    // Once the sources agree on a length, that decides as a runtime would.
+    CHECK_EQ(LinkChoice({known(45), known(22), known(21)}, {0, 1, 2}, ChoiceOptions{}).auto_start_pick().value().index,
+             size_t(1));
+}
+
 TEST("the first pick waits for the lengths of the links ranked above the first that fits") {
     LinkChoice c({unknown(true), unknown(false), unknown(true), known(22), unknown(true)}, {0, 1, 2, 3, 4}, expecting(22));
     CHECK(c.worth_waiting_for() == (std::vector<size_t>{0, 2}));
@@ -128,4 +154,25 @@ TEST("a last-resort link never starts playback early") {
     // Switching away from a wrong link prefers a fitting link that is not a last resort.
     LinkChoice c({known(45), castle(22), known(22)}, {0, 1, 2}, expecting(22));
     CHECK_EQ(c.replacement_for(0).value_or(99), size_t(2));
+}
+
+TEST("a link whose length could not be read in time lets playback start without the other links") {
+    LinkState slow = unknown();
+    slow.timed_out = true;
+    // Bob's Burgers S1E1 on the LG B6: Castle (45m, a last resort) and Wootly, whose probe timed out;
+    // the plugin went on loading links for two more minutes.
+    LinkChoice c({castle(45), slow}, {0, 1}, expecting(22));
+    CHECK_EQ(c.unknown_length_start().value_or(99), size_t(1));
+    CHECK_EQ(c.start()->index, size_t(1));
+    // Not while another length is still being read, nor when a link fits (auto start proper), nor for a
+    // probe that failed at once (a broken link: the remaining links are worth waiting for).
+    CHECK(!LinkChoice({castle(45), slow, unknown(true)}, {0, 1, 2}, expecting(22)).unknown_length_start());
+    CHECK(!LinkChoice({slow, known(22)}, {0, 1}, expecting(22)).unknown_length_start());
+    CHECK(!LinkChoice({castle(45), unknown()}, {0, 1}, expecting(22)).unknown_length_start());
+    LinkState slow_castle = castle();
+    slow_castle.timed_out = true;
+    CHECK(!LinkChoice({slow_castle}, {0}, expecting(22)).unknown_length_start());
+    ChoiceOptions off = expecting(22, false);
+    off.check_durations = false;
+    CHECK(!LinkChoice({slow}, {0}, off).unknown_length_start());
 }
