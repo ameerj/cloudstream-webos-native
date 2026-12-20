@@ -358,7 +358,7 @@ void DetailsScreen::show_facts(Ui &ui) {
     add(d.type == "TvSeries" ? "Series" : d.type == "AnimeMovie" ? "Anime movie" : d.type);
     if (d.year > 0) add(std::to_string(d.year));
     if (d.duration > 0) add(std::to_string(d.duration) + " min");
-    if (present(d.score)) add("★ " + d.score);
+    add(runtime::score_label(d.score));
     add(d.content_rating);
     add(d.show_status);
     if (d.coming_soon) add("Coming soon");
@@ -676,7 +676,7 @@ void DetailsScreen::fill_episodes() {
         auto add = [&meta](const std::string &s) { meta += (meta.empty() ? "" : " · ") + s; };
         if (seen >= 0.95f) add("Watched");
         if (ep.run_time > 0) add(std::to_string(ep.run_time) + " min");
-        if (present(ep.score)) add("★ " + ep.score);
+        if (const auto score = runtime::score_label(ep.score); !score.empty()) add(score);
         if (!ep.dub.empty()) add(ep.dub);
         const std::string fallback = !details_.background_url.empty() ? details_.background_url : details_.poster_url;
         auto card = std::make_unique<PosterCard>(title, ep.poster_url.empty() ? fallback : ep.poster_url, meta, kStillH / kStillW);

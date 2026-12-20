@@ -111,4 +111,8 @@ std::string error_text(const std::string &before, const std::string &error);
 // CloudStream Qualities.getStringByInt: "Auto" (0), "" (400, unknown), "4K" (2160), else "<n>p".
 std::string quality_label(int quality);
 
+// A score as the cards and pages show it ("★ 7.5"), or "" when there is none: CloudStream's
+// Score.toStringNull(0.1, ...) hides scores below 0.1, which plugins send for "no score".
+std::string score_label(const std::string &score);
+
 }  // namespace csweb::runtime

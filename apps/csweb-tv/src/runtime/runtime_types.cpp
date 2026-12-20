@@ -4,6 +4,7 @@
 #include "core/html_text.hpp"
 
 #include <cctype>
+#include <cstdlib>
 
 namespace csweb::runtime {
 
@@ -265,6 +266,14 @@ std::string site_check_text(const nlohmann::json &e, const std::string &choice) 
 
 std::string error_text(const std::string &before, const std::string &error) {
     return error.rfind("This ", 0) == 0 ? error + "." : before + error;
+}
+
+std::string score_label(const std::string &score) {
+    if (score.empty() || score == "null") return {};
+    char *end = nullptr;
+    const double v = std::strtod(score.c_str(), &end);
+    if (end != score.c_str() && v < 0.1) return {};
+    return "\xE2\x98\x85 " + score;
 }
 
 }  // namespace csweb::runtime

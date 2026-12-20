@@ -863,7 +863,7 @@ void HomeScreen::show_hero(const runtime::Details &d) {
     add(type_name(d.type));
     if (d.year > 0) add(std::to_string(d.year));
     if (d.duration > 0) add(std::to_string(d.duration) + " min");
-    if (!d.score.empty() && d.score != "null") add("★ " + d.score);
+    add(runtime::score_label(d.score));
     if (!d.content_rating.empty() && d.content_rating != "null") add(d.content_rating);
     hero_meta_->set_text(meta);
     show_art(d.name, d.year, d.type, d.type == "TvSeries" || !d.episodes.empty(), d.background_url, d.poster_url);
