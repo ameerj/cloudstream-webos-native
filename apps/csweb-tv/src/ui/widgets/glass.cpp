@@ -222,22 +222,37 @@ std::vector<uint8_t> compose(int w, int h, float radius, const Style &style, con
         ox = f.x + (f.w - img->width * scale) * 0.5f;
         oy = f.y + (f.h - img->height * scale) * 0.5f;
     }
-    auto sample = [&](float sx, float sy, float *rgb) {
-        const float u = std::clamp((sx - ox) / scale - 0.5f, 0.0f, static_cast<float>(img->width - 1));
-        const float v = std::clamp((sy - oy) / scale - 0.5f, 0.0f, static_cast<float>(img->height - 1));
-        const int x0 = static_cast<int>(u), y0 = static_cast<int>(v);
-        const int x1 = std::min(x0 + 1, img->width - 1), y1 = std::min(y0 + 1, img->height - 1);
-        const float fx = u - x0, fy = v - y0;
-        auto px = [&](int x, int y, int c) { return img->rgba[(static_cast<size_t>(y) * img->width + x) * 4 + c] / 255.0f; };
-        for (int c = 0; c < 3; c++) {
-            rgb[c] = mixf(mixf(px(x0, y0, c), px(x1, y0, c), fx), mixf(px(x0, y1, c), px(x1, y1, c), fx), fy);
-        }
-    };
     // Texture pixels to logical units (a smaller texture covers the same rectangle).
     const float kx = at.w > 0 ? at.w / w : 1.0f, ky = at.h > 0 ? at.h / h : 1.0f;
     const float bgc[3] = {bg.r, bg.g, bg.b};
     const float tint[3] = {style.tint.r, style.tint.g, style.tint.b};
     const float r = std::min(radius, std::min(w, h) * 0.5f);
+    // Composed on the main thread, again whenever artwork moves under a panel: what depends only on
+    // the column (where it samples the artwork, the left scrim) or only on the row is worked out once.
+    struct Texel {
+        int i0 = 0, i1 = 0;  // the two texels sampled, as offsets into a row or as rows
+        float f = 0;         // the weight of the second
+        float scrim = 0;     // the backdrop's scrim there (left for columns, bottom for rows)
+    };
+    std::vector<Texel> cols;
+    std::vector<float> mixed;  // a row of artwork, 4 floats a texel (the 4th unused)
+    if (img != nullptr) {
+        mixed.resize(static_cast<size_t>(img->width) * 4);
+        const wnk::Rect &f = under->frame;
+        const float inv_scale = 1.0f / scale;
+        const float lw = f.w * under->left_extent;
+        cols.resize(static_cast<size_t>(w));
+        for (int px = 0; px < w; px++) {
+            const float sx = at.x + (px + 0.5f) * kx;
+            const float u = std::clamp((sx - ox) * inv_scale - 0.5f, 0.0f, static_cast<float>(img->width - 1));
+            Texel &t = cols[static_cast<size_t>(px)];
+            t.i0 = static_cast<int>(u);
+            t.f = u - t.i0;
+            t.i1 = std::min(t.i0 + 1, img->width - 1) * 4;
+            t.i0 *= 4;
+            if (lw > 0 && sx < f.x + lw) t.scrim = under->left_strength * (1.0f - std::max(0.0f, (sx - f.x) / lw));
+        }
+    }
     for (int py = 0; py < h; py++) {
         const float cy = py + 0.5f;
         const float k_high = style.highlight * std::max(0.0f, 1.0f - cy / (h * 0.5f));
@@ -248,30 +263,46 @@ std::vector<uint8_t> compose(int w, int h, float radius, const Style &style, con
             const float t = std::clamp((h - cy) / (h * style.fade_bottom), 0.0f, 1.0f);
             fade = t * t * (3 - 2 * t);
         }
+        Texel row;
+        if (img != nullptr) {
+            const wnk::Rect &f = under->frame;
+            const float sy = at.y + cy * ky;
+            const float v = std::clamp((sy - oy) / scale - 0.5f, 0.0f, static_cast<float>(img->height - 1));
+            row.i0 = static_cast<int>(v);
+            row.f = v - row.i0;
+            row.i1 = std::min(row.i0 + 1, img->height - 1);
+            // The two artwork rows mixed once for the whole row of pixels.
+            const uint8_t *r0 = &img->rgba[static_cast<size_t>(row.i0) * img->width * 4];
+            const uint8_t *r1 = &img->rgba[static_cast<size_t>(row.i1) * img->width * 4];
+            for (int x = 0; x < img->width * 4; x += 4) {
+                for (int i = 0; i < 3; i++) mixed[static_cast<size_t>(x + i)] = mixf(r0[x + i], r1[x + i], row.f) * (1.0f / 255.0f);
+            }
+            const float bh = f.h * under->bottom_extent;
+            if (bh > 0 && sy > f.y + f.h - bh) {
+                row.scrim = std::min(1.0f, (sy - (f.y + f.h - bh)) / bh) * (under->fade_to_background ? 1.0f : 0.8f);
+            }
+        }
         for (int px = 0; px < w; px++) {
             const float cx = px + 0.5f;
             // Signed distance to the rounded rectangle (negative inside).
             const float dx = std::fabs(cx - w * 0.5f) - (w * 0.5f - r);
             const float dy = std::fabs(cy - h * 0.5f) - (h * 0.5f - r);
-            const float d = std::hypot(std::max(dx, 0.0f), std::max(dy, 0.0f)) + std::min(std::max(dx, dy), 0.0f) - r;
+            // hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0): a square root only in the corners.
+            const float d = (dx > 0 && dy > 0 ? std::sqrt(dx * dx + dy * dy) : std::max(dx, dy)) - r;
             const float m = std::clamp(0.5f - d, 0.0f, 1.0f);
             if (m <= 0) continue;
             float c[3];
             float alpha;
             if (img != nullptr) {
-                const float sx = at.x + cx * kx, sy = at.y + cy * ky;
-                sample(sx, sy, c);
-                // The backdrop's own scrims, so the glass matches what is around it.
-                const wnk::Rect &f = under->frame;
-                const float lw = f.w * under->left_extent;
-                if (lw > 0 && sx < f.x + lw) {
-                    const float a = under->left_strength * (1.0f - std::max(0.0f, (sx - f.x) / lw));
-                    for (int i = 0; i < 3; i++) c[i] = mixf(c[i], bgc[i], a);
+                // The artwork under the pixel (bilinear), with the backdrop's own scrims, so the glass
+                // matches what is around it.
+                const Texel &col = cols[static_cast<size_t>(px)];
+                for (int i = 0; i < 3; i++) c[i] = mixf(mixed[static_cast<size_t>(col.i0 + i)], mixed[static_cast<size_t>(col.i1 + i)], col.f);
+                if (col.scrim > 0) {
+                    for (int i = 0; i < 3; i++) c[i] = mixf(c[i], bgc[i], col.scrim);
                 }
-                const float bh = f.h * under->bottom_extent;
-                if (bh > 0 && sy > f.y + f.h - bh) {
-                    const float a = std::min(1.0f, (sy - (f.y + f.h - bh)) / bh) * (under->fade_to_background ? 1.0f : 0.8f);
-                    for (int i = 0; i < 3; i++) c[i] = mixf(c[i], bgc[i], a);
+                if (row.scrim > 0) {
+                    for (int i = 0; i < 3; i++) c[i] = mixf(c[i], bgc[i], row.scrim);
                 }
                 // A little more colour, as frosted glass reads, then the tint.
                 const float luma = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
@@ -281,14 +312,18 @@ std::vector<uint8_t> compose(int w, int h, float radius, const Style &style, con
                 for (int i = 0; i < 3; i++) c[i] = tint[i];
                 alpha = style.ground_alpha;
             }
-            for (int i = 0; i < 3; i++) c[i] += (1.0f - c[i]) * k_high;
+            if (k_high > 0) {
+                for (int i = 0; i < 3; i++) c[i] += (1.0f - c[i]) * k_high;
+            }
             // A 1.5 px border just inside the edge.
             const float b = std::clamp(1.5f + d, 0.0f, 1.0f) * border_a;
-            for (int i = 0; i < 3; i++) c[i] = mixf(c[i], 1.0f, b);
-            alpha = alpha + (1.0f - alpha) * b;
+            if (b > 0) {
+                for (int i = 0; i < 3; i++) c[i] = mixf(c[i], 1.0f, b);
+                alpha = alpha + (1.0f - alpha) * b;
+            }
             uint8_t *o = &out[(static_cast<size_t>(py) * w + px) * 4];
-            for (int i = 0; i < 3; i++) o[i] = static_cast<uint8_t>(std::lround(std::clamp(c[i], 0.0f, 1.0f) * 255));
-            o[3] = static_cast<uint8_t>(std::lround(alpha * m * fade * 255));
+            for (int i = 0; i < 3; i++) o[i] = static_cast<uint8_t>(std::clamp(c[i], 0.0f, 1.0f) * 255 + 0.5f);
+            o[3] = static_cast<uint8_t>(alpha * m * fade * 255 + 0.5f);
         }
     }
     return out;
