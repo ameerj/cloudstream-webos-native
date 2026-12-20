@@ -90,7 +90,7 @@ void Application::on_start(wnk::app::Context &ctx) {
     ui::glass::init(ctx.images(), &ctx.pool(), &ctx.dispatcher());
     kit_images_ = ctx.ui().images();
     if (kit_images_ != nullptr) {
-        images_ = std::make_unique<ui::SizedImageSource>(*kit_images_);
+        images_ = std::make_unique<ui::SizedImageSource>(*kit_images_, ctx.dispatcher());
         ctx.ui().set_image_source(images_.get());
     }
     services_.ctx = &ctx;
