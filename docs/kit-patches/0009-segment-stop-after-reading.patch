@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 02:19:27 -0500
+Subject: [PATCH] Net: SegmentReader::stop_after_reading ends after the part
+ being read
+
+stop_after_current() ends a reader after the part being downloaded, which
+with read-ahead (an adaptive source keeps up to 12 s) is several segments
+past what the demuxer reads. stop_after_reading() ends it after the part
+the reader is in, drops what was downloaded beyond and stops a later
+transfer in flight, still ending the stream cleanly at a part boundary, so
+a rendition switch asked for by the viewer lands within one segment.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ net/include/wnk/net/segment_reader.hpp |  6 +++
+ net/src/segment_reader.cpp             | 41 +++++++++++++----
+ tests/unit/test_segment_reader.cpp     | 62 ++++++++++++++++++++++++++
+ 3 files changed, 101 insertions(+), 8 deletions(-)
+
+diff --git a/net/include/wnk/net/segment_reader.hpp b/net/include/wnk/net/segment_reader.hpp
+index f0a0f1a..b27e48c 100644
+--- a/net/include/wnk/net/segment_reader.hpp
++++ b/net/include/wnk/net/segment_reader.hpp
+@@ -15,6 +15,8 @@
+ // waiting for room in the buffer excluded), so a caller can estimate throughput (adaptive bitrate).
+ // stop_after_current() ends the stream at the end of the part being downloaded: the demuxer then
+ // meets a clean end exactly at a segment boundary, where another rendition can take over.
++// stop_after_reading() ends it at the end of the part being read instead, dropping what was
++// downloaded beyond it, so a switch asked for by the viewer lands soon.
+ //
+ // Live: with `open_ended` the list grows through append() and the stream ends only after finish();
+ // until then a reader that has caught up waits for the next part.
+@@ -96,6 +98,10 @@ class SegmentReader final : public ByteReader {
+     size_t download_part() const;
+     // Ends the stream after the part being downloaded; returns how many parts will be delivered.
+     size_t stop_after_current();
++    // Ends the stream after the part being read (at once when the reader stands exactly between two
++    // parts), dropping any later part already downloaded or in transfer; returns how many parts will
++    // be delivered. A switch decided now lands within one part, not after everything fetched ahead.
++    size_t stop_after_reading();
+     // Any thread. Open-ended readers: more parts, and the end of the list.
+     void append(std::vector<SegmentPart> parts);
+     void finish();
+diff --git a/net/src/segment_reader.cpp b/net/src/segment_reader.cpp
+index f74620d..ee823dd 100644
+--- a/net/src/segment_reader.cpp
++++ b/net/src/segment_reader.cpp
+@@ -56,7 +56,7 @@ struct SegmentReader::Impl {
+     bool failed = false;  // the download stopped at write_pos for good
+     bool interrupted = false;
+     size_t part = 0;      // being downloaded
+-    size_t limit = SIZE_MAX;  // parts to deliver (stop_after_current)
++    size_t limit = SIZE_MAX;  // parts to deliver (stop_after_current, stop_after_reading)
+     double waited = 0;    // seconds store() spent waiting for room, this transfer
+     bool finished = false;  // no more parts will be appended (always so unless open_ended)
+     std::vector<int64_t> part_end;  // stream offset after each completed part
+@@ -79,11 +79,12 @@ struct SegmentReader::Impl {
+         cv.notify_all();
+     }
+ 
+-    // Copies downloaded bytes into the ring, waiting for room. False when quitting.
++    // Copies downloaded bytes into the ring, waiting for room. False when quitting, or when the part
++    // being downloaded was cut off by stop_after_reading().
+     bool store(const uint8_t *data, size_t n) {
+         std::unique_lock<std::mutex> lock(m);
+         while (n > 0) {
+-            if (quit) return false;
++            if (quit || part >= limit) return false;
+             const size_t space = ring.size() - static_cast<size_t>(write_pos - read_pos);
+             if (space == 0) {
+                 const auto t0 = std::chrono::steady_clock::now();
+@@ -128,7 +129,7 @@ struct SegmentReader::Impl {
+         for (;;) {
+             {
+                 std::lock_guard<std::mutex> lock(m);
+-                if (quit) return false;
++                if (quit || index >= limit) return false;
+                 ++stats.requests;
+                 waited = 0;
+             }
+@@ -195,7 +196,7 @@ struct SegmentReader::Impl {
+             const double active = std::max(0.0, secs - waited);
+             stats.download_seconds += active;
+             transfer_s += active;
+-            if (quit) return false;
++            if (quit || index >= limit) return false;  // a part cut off ends the stream cleanly
+             if (!filter_error.empty()) {
+                 fail(NetError::Protocol, 0, p.url + ": " + filter_error);
+                 return false;
+@@ -241,8 +242,8 @@ struct SegmentReader::Impl {
+             WNK_LOGW(kCat, "%s: %s; retrying at byte %lld in %d ms", p.url.c_str(), why.c_str(),
+                      static_cast<long long>(off), backoff);
+             ++stats.retries;
+-            cv.wait_for(lock, std::chrono::milliseconds(backoff), [&] { return quit; });
+-            if (quit) return false;
++            cv.wait_for(lock, std::chrono::milliseconds(backoff), [&] { return quit || index >= limit; });
++            if (quit || index >= limit) return false;
+         }
+     }
+ 
+@@ -263,8 +264,13 @@ struct SegmentReader::Impl {
+                 part = i;
+                 p = parts[i];  // a copy: append() may grow the list meanwhile
+             }
+-            if (!fetch(i, p)) return;
++            if (!fetch(i, p)) {
++                std::lock_guard<std::mutex> lock(m);
++                if (quit || i < limit) return;  // failed (or quitting)
++                break;  // cut off by stop_after_reading(): the stream ends before this part
++            }
+             std::lock_guard<std::mutex> lock(m);
++            if (i >= limit) break;  // cut off just as it completed: its bytes are gone
+             ++stats.parts_done;
+             part_end.push_back(write_pos);
+         }
+@@ -368,6 +374,25 @@ size_t SegmentReader::stop_after_current() {
+     return s.limit;
+ }
+ 
++size_t SegmentReader::stop_after_reading() {
++    std::lock_guard<std::mutex> lock(impl_->m);
++    Impl &s = *impl_;
++    if (s.failed) return std::min(s.limit, s.parts.size());
++    // Parts read to their end, and whether some of the next one has been delivered too: standing
++    // exactly at a part boundary, the stream can end right there.
++    const size_t whole = s.reading_part();
++    const int64_t start = whole == 0 ? 0 : s.part_end[whole - 1];
++    s.limit = std::min(s.limit, s.read_pos > start ? whole + 1 : whole);
++    // What was downloaded beyond the last part kept is dropped; a transfer of a later part stops
++    // (store() refuses it) and the stream then ends cleanly.
++    const int64_t end = s.limit == 0 ? 0 : s.limit <= s.part_end.size() ? s.part_end[s.limit - 1] : INT64_MAX;
++    if (s.write_pos > end) s.write_pos = end;
++    if (s.part_end.size() > s.limit) s.part_end.resize(s.limit);
++    if (s.done) s.part = std::min(s.part, s.limit);
++    s.cv.notify_all();
++    return std::min(s.limit, s.parts.size());
++}
++
+ void SegmentReader::append(std::vector<SegmentPart> parts) {
+     std::lock_guard<std::mutex> lock(impl_->m);
+     if (impl_->finished) return;
+diff --git a/tests/unit/test_segment_reader.cpp b/tests/unit/test_segment_reader.cpp
+index 58ee2c1..51dd1a0 100644
+--- a/tests/unit/test_segment_reader.cpp
++++ b/tests/unit/test_segment_reader.cpp
+@@ -341,3 +341,65 @@ TEST("segment reader: open-ended (live) readers wait for appended parts until fi
+     CHECK_EQ(live.stop_after_current(), size_t{2});
+     CHECK_EQ(live.read(buf, sizeof buf), int64_t{0});  // a clean end, not a wait
+ }
++
++TEST("segment reader: stop_after_reading ends after the part being read, dropping parts fetched beyond it") {
++    auto t = std::make_shared<MultiTransport>();
++    std::vector<SegmentPart> parts;
++    for (int i = 0; i < 6; ++i) {
++        t->files["https://h/" + std::to_string(i)] = pattern(20000, static_cast<uint8_t>(i));
++        parts.push_back({"https://h/" + std::to_string(i), 0, -1});
++    }
++    auto read_n = [](SegmentReader &r, size_t n) {
++        std::vector<uint8_t> out(n);
++        size_t got = 0;
++        while (got < n) {
++            const int64_t k = r.read(out.data() + got, n - got);
++            if (k <= 0) break;
++            got += static_cast<size_t>(k);
++        }
++        out.resize(got);
++        return out;
++    };
++    int64_t rc = 0;
++    {
++        // Everything downloaded; the reader is inside part 1: parts 2-5 are dropped.
++        SegmentReader r(t, parts);
++        REQUIRE(read_n(r, 25000).size() == 25000);
++        for (int i = 0; i < 200 && r.stats().parts_done < 6; ++i) std::this_thread::sleep_for(5ms);
++        REQUIRE(r.stats().parts_done == 6);
++        CHECK_EQ(r.stop_after_reading(), size_t{2});
++        const auto rest = read_all(r, &rc);
++        CHECK_EQ(rc, int64_t{0});  // a clean end
++        CHECK(rest == slice(t->files["https://h/1"], 5000, 15000));
++        CHECK_EQ(r.stop_after_reading(), size_t{2});  // idempotent
++        CHECK(r.error() == NetError::None);
++    }
++    {
++        // Exactly at the end of part 0: nothing more.
++        SegmentReader r(t, parts);
++        REQUIRE(read_n(r, 20000).size() == 20000);
++        CHECK_EQ(r.stop_after_reading(), size_t{1});
++        CHECK_EQ(r.read(&rc, 1), int64_t{0});
++    }
++    t->delay = 2ms;  // 20 chunks of 1000 bytes: about 40 ms a part
++    {
++        // Part 0 still downloading: it completes, then the stream ends.
++        SegmentReader r(t, parts);
++        REQUIRE(read_n(r, 1000).size() == 1000);
++        CHECK_EQ(r.stop_after_reading(), size_t{1});
++        CHECK_EQ(read_all(r, &rc).size(), size_t{19000});
++        CHECK_EQ(rc, int64_t{0});
++    }
++    {
++        // A later part in transfer when the reader stops: abandoned, and the end is still clean.
++        SegmentReader r(t, parts);
++        REQUIRE(read_n(r, 20010).size() == 20010);
++        std::this_thread::sleep_for(60ms);  // part 2 on its way
++        CHECK_EQ(r.stop_after_reading(), size_t{2});
++        CHECK_EQ(read_all(r, &rc).size(), size_t{19990});
++        CHECK_EQ(rc, int64_t{0});
++        CHECK(r.error() == NetError::None);
++        std::this_thread::sleep_for(60ms);
++        CHECK(r.stats().parts_done <= 3);
++    }
++}
+\ No newline at end of file
