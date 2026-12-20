@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 02:34:45 -0500
+Subject: [PATCH] Media: the snapshot says why a playback speed was refused
+
+PlaybackSnapshot::speed_refused and speed_refused_why name the latest
+set_speed() that did not apply (more than 60 fps fed, a live stream, audio
+the source cannot decode, nothing open yet) so an app can tell the viewer
+instead of the request vanishing into the log. A speed applied clears it.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ media/include/wnk/media/controller.hpp |  7 ++++++-
+ media/src/controller.cpp               | 24 +++++++++++++++++++++++-
+ tests/unit/test_media.cpp              |  8 ++++++++
+ 3 files changed, 37 insertions(+), 2 deletions(-)
+
+diff --git a/media/include/wnk/media/controller.hpp b/media/include/wnk/media/controller.hpp
+index e64dac7..5be1b01 100644
+--- a/media/include/wnk/media/controller.hpp
++++ b/media/include/wnk/media/controller.hpp
+@@ -93,6 +93,10 @@ struct PlaybackSnapshot {
+     bool buffering = false;               // Playing, held until enough is queued (see above)
+     uint64_t rebuffers = 0;               // times playback stopped to buffer since open
+     double speed = 1.0;                   // playback speed in force (set_speed)
++    // The latest set_speed() refused, and why ("a live stream plays at 1x", ...), so the app can say
++    // so; 0 once a later one is applied, and after open().
++    double speed_refused = 0;
++    std::string speed_refused_why;
+     // Adaptive sources: the video renditions set_video_rendition() chooses from (bandwidth ascending),
+     // the one on screen marked `playing`; empty for other sources.
+     std::vector<VideoRendition> video_renditions;
+@@ -165,7 +169,8 @@ class PlaybackController {
+     // divides every timestamp by the speed, so the decoder plays at its own 1x. The decoder is
+     // reloaded (a short gap), as for an audio track. Refused, and logged, where the source cannot
+     // (live DASH/HLS, audio it cannot decode) or where the fed frame rate would pass 60 fps. Ignored
+-    // before Ready; a new open() starts at 1x. snapshot().speed says what is in force.
++    // before Ready; a new open() starts at 1x. snapshot().speed says what is in force, and
++    // snapshot().speed_refused why the latest one was not.
+     void set_speed(double speed);
+ 
+     // Adaptive sources: plays video rendition `index` of snapshot().video_renditions from the next
+diff --git a/media/src/controller.cpp b/media/src/controller.cpp
+index 3cab9a0..2be52e8 100644
+--- a/media/src/controller.cpp
++++ b/media/src/controller.cpp
+@@ -4,6 +4,7 @@
+ #include "wnk/log.hpp"
+ 
+ #include <algorithm>
++#include <cstdio>
+ 
+ namespace wnk::media {
+ namespace {
+@@ -914,9 +915,15 @@ void PlaybackController::Core::do_audio(int track) {
+ 
+ void PlaybackController::Core::do_speed(double speed) {
+     const PlayState before = state();
++    auto refuse = [&](const std::string &why) {
++        std::lock_guard<std::mutex> lock(mutex_);
++        snap_.speed_refused = speed;
++        snap_.speed_refused_why = why;
++    };
+     if (before != PlayState::Ready && before != PlayState::Playing && before != PlayState::Paused &&
+         before != PlayState::Seeking) {
+         WNK_LOGI(kCat, "speed %.2fx ignored in %s", speed, play_state_name(before));
++        refuse(std::string("nothing is playing yet (") + play_state_name(before) + ")");
+         return;
+     }
+     double current;
+@@ -929,24 +936,37 @@ void PlaybackController::Core::do_speed(double speed) {
+         audio = snap_.audio_track;
+         format = snap_.format;
+     }
+-    if (std::abs(speed - current) < 1e-6) return;
++    if (std::abs(speed - current) < 1e-6) {
++        std::lock_guard<std::mutex> lock(mutex_);
++        snap_.speed_refused = 0;
++        snap_.speed_refused_why.clear();
++        return;
++    }
+     // The decoder takes the frames that many times faster; PlxNative keeps that within 60 fps.
+     if (format.video && format.video->frame_rate > 0 && format.video->frame_rate * speed > kMaxFedFrameRate) {
+         WNK_LOGW(kCat, "speed %.2fx refused: %.3f fps would be fed at %.1f fps", speed, format.video->frame_rate,
+                  format.video->frame_rate * speed);
++        char why[96];
++        std::snprintf(why, sizeof why, "%.0f fps video would be shown at %.0f fps", format.video->frame_rate,
++                      format.video->frame_rate * speed);
++        refuse(why);
+         return;
+     }
+     std::string err;
+     if (!source_->set_speed(speed, &err)) {
+         WNK_LOGW(kCat, "speed %.2fx refused: %s", speed, err.c_str());
++        refuse(err);
+         return;
+     }
+     const int64_t at = stop_for_reselect(before);
+     const MediaInfo &info = source_->info();
+     const TrackInfo *v = info.track(video), *a = info.track(audio);
+     backend_->prepare(info, v, a);
++    const double asked = speed;
++    std::string refused;
+     if (!source_->select(video, audio, backend_->caps(), &format, &err)) {
+         WNK_LOGW(kCat, "speed %.2fx not playable (%s); keeping %.2fx", speed, err.c_str(), current);
++        refused = err;
+         source_->set_speed(current, nullptr);
+         speed = current;
+         if (!source_->select(video, audio, backend_->caps(), &format, &err)) {
+@@ -957,6 +977,8 @@ void PlaybackController::Core::do_speed(double speed) {
+     {
+         std::lock_guard<std::mutex> lock(mutex_);
+         snap_.format = format;
++        snap_.speed_refused = refused.empty() ? 0 : asked;
++        snap_.speed_refused_why = refused;
+         snap_.speed = speed;
+     }
+     WNK_LOGI(kCat, "speed %.2fx at %.2f s", speed, at / 1e6);
+diff --git a/tests/unit/test_media.cpp b/tests/unit/test_media.cpp
+index 6502434..cf3b36e 100644
+--- a/tests/unit/test_media.cpp
++++ b/tests/unit/test_media.cpp
+@@ -1486,13 +1486,21 @@ TEST("controller: a speed that would feed more than 60 fps, or one the source re
+     r.pc->set_speed(3.0);  // 25 fps x 3 = 75
+     std::this_thread::sleep_for(150ms);
+     CHECK_EQ(r.pc->snapshot().speed, 1.0);
++    CHECK_EQ(r.pc->snapshot().speed_refused, 3.0);  // and why, for the app to say
++    CHECK(r.pc->snapshot().speed_refused_why.find("75 fps") != std::string::npos);
+     CHECK_EQ(r.log->loads.load(), loads);  // nothing reloaded
+     r.source->speed_ok = false;
+     r.pc->set_speed(1.5);
+     std::this_thread::sleep_for(150ms);
+     CHECK_EQ(r.pc->snapshot().speed, 1.0);
++    CHECK_EQ(r.pc->snapshot().speed_refused, 1.5);
++    CHECK_EQ(r.pc->snapshot().speed_refused_why, std::string("scripted refusal"));
+     CHECK_EQ(r.log->loads.load(), loads);
+     CHECK(r.pc->state() == PlayState::Playing);
++    r.source->speed_ok = true;
++    r.pc->set_speed(1.25);
++    REQUIRE(r.wait([&] { return r.pc->snapshot().speed == 1.25; }));
++    CHECK_EQ(r.pc->snapshot().speed_refused, 0.0);
+     CHECK(r.pc->stop());
+ }
+ 
