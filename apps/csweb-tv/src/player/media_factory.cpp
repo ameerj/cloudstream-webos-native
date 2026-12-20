@@ -92,6 +92,13 @@ ContentKeys clearkey_keys(const runtime::Link &link) {
     return keys;
 }
 
+int adaptive_max_height(const DeviceMediaCaps &device, int max_height) {
+    int height = AdaptiveSourceOptions{}.max_height;
+    if (device.uhd_panel != true) height = 1080;
+    if (max_height > 0 && max_height < height) height = max_height;
+    return height;
+}
+
 std::unique_ptr<MediaSource> make_source(const runtime::Link &link, std::shared_ptr<wnk::net::HttpTransport> http,
                                          const DeviceMediaCaps &device, int max_height, PinnedQuality quality,
                                          bool use_dolby_vision) {
@@ -111,8 +118,7 @@ std::unique_ptr<MediaSource> make_source(const runtime::Link &link, std::shared_
         // DASH, YouTube manifests). HEVC and H.264 stay preferred at equal picture size.
         o.video_codecs = {CodecId::Hevc, CodecId::H264, CodecId::Vp9, CodecId::Av1};
         if (device.hevc == false) o.video_codecs.erase(o.video_codecs.begin());
-        if (device.uhd_panel != true) o.max_height = 1080;
-        if (max_height > 0 && max_height < o.max_height) o.max_height = max_height;
+        o.max_height = adaptive_max_height(device, max_height);
         if (quality.pinned()) {
             // CloudStream's Tracks dialog sets a track override: that rendition and no other.
             o.max_height = quality.height;

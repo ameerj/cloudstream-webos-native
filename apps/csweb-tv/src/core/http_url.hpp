@@ -17,4 +17,8 @@ namespace csweb::core {
 // %25. Scheme, user info, host and port are left as they are.
 std::string canonical_http_url(const std::string &url);
 
+// HttpUrl's QUERY_COMPONENT_ENCODE_SET for addQueryParameter: unreserved bytes stay, a space becomes
+// %20 and everything else (including '+', '&', '=' and non-ASCII bytes) is percent-encoded.
+std::string encode_query_component(const std::string &s);
+
 }  // namespace csweb::core

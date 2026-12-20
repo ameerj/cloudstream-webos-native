@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 02:38:13 -0500
+Subject: [PATCH] Media: a re-select during playback opens an adaptive source
+ once
+
+After a speed, audio track or rendition change the controller re-selects
+and then seeks to the playback position. AdaptiveSource opened its
+renditions in select() where it was last opened or sought (often the start
+of the video, or the join point), fetching an initialisation segment and a
+media segment there only to drop them at the seek, which doubled the gap.
+MediaSource::hint_position(at) tells the source where the next select()
+starts; AdaptiveSource opens there and a seek to the same time before any
+read() has nothing left to do.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ media/include/wnk/media/adaptive_source.hpp |  2 +
+ media/include/wnk/media/media.hpp           |  4 ++
+ media/src/adaptive_source.cpp               | 12 +++++
+ media/src/controller.cpp                    |  1 +
+ tests/integration/test_adaptive_source.cpp  | 60 +++++++++++++++++++++
+ tests/unit/test_media.cpp                   |  7 +++
+ 6 files changed, 86 insertions(+)
+
+diff --git a/media/include/wnk/media/adaptive_source.hpp b/media/include/wnk/media/adaptive_source.hpp
+index 0e6a2da..892f5da 100644
+--- a/media/include/wnk/media/adaptive_source.hpp
++++ b/media/include/wnk/media/adaptive_source.hpp
+@@ -152,6 +152,8 @@ class AdaptiveSource : public MediaSource {
+                 std::string *error) override;
+     Read read(Packet *out, std::string *error) override;
+     bool seek(int64_t pts_us, std::string *error) override;
++    // The next select() opens there; a seek to the same time right after it fetches nothing again.
++    void hint_position(int64_t pts_us) override;
+     void interrupt() override;
+     void reset_interrupt() override;
+     // Any speed from 0.25 to 4 for VOD; a live presentation stays at 1x (it would run out of, or
+diff --git a/media/include/wnk/media/media.hpp b/media/include/wnk/media/media.hpp
+index c084038..af393ba 100644
+--- a/media/include/wnk/media/media.hpp
++++ b/media/include/wnk/media/media.hpp
+@@ -228,6 +228,10 @@ class MediaSource {
+     virtual Read read(Packet *out, std::string *error) = 0;
+     // Repositions to the keyframe at or before `pts_us`. The next video packet read is a keyframe.
+     virtual bool seek(int64_t pts_us, std::string *error) = 0;
++    // Where the next select() starts: the controller re-selects at the playback position (another
++    // audio track, speed or rendition) and seeks there right after. A source that opens its data in
++    // select() (AdaptiveSource) opens it there, once, instead of where it was last opened. Optional.
++    virtual void hint_position(int64_t /*pts_us*/) {}
+     // Any thread: makes a blocked open/read return Interrupted (and later calls, until reset).
+     virtual void interrupt() = 0;
+     virtual void reset_interrupt() = 0;
+diff --git a/media/src/adaptive_source.cpp b/media/src/adaptive_source.cpp
+index 67b66d8..43ea574 100644
+--- a/media/src/adaptive_source.cpp
++++ b/media/src/adaptive_source.cpp
+@@ -359,6 +359,8 @@ struct AdaptiveSource::Impl {
+     int sel_audio = -1;        // rendition of a separate audio lane
+     int64_t position_us = 0;   // where the next select() starts
+     bool reopen = false;       // a seek was interrupted while reopening: reopen at position_us first
++    // open_at() went to this time and read() has not run since: a seek there has nothing to do.
++    int64_t fresh_at = kNoTime;
+     double speed = 1.0;        // set_speed(): every inner source opened from the next select() on
+     int64_t hls_origin_us = kNoTime;
+     // Live.
+@@ -1471,6 +1473,7 @@ struct AdaptiveSource::Impl {
+             lanes[i].drop_before_us = main_first_pts;
+         }
+         position_us = t;
++        fresh_at = t;
+         if (lanes[0].want_video) note_landed(main_first_pts != kNoTime ? main_first_pts : t, lanes[0].head, true);
+         return true;
+     }
+@@ -2190,6 +2193,7 @@ bool AdaptiveSource::select(int video_track, int audio_track, const BackendCaps
+ 
+ MediaSource::Read AdaptiveSource::read(Packet *out, std::string *error) {
+     Impl &m = *impl_;
++    m.fresh_at = kNoTime;
+     for (;;) {
+         if (m.interrupted) return Read::Interrupted;
+         if (m.reopen) {
+@@ -2268,6 +2272,10 @@ bool AdaptiveSource::seek(int64_t pts_us, std::string *error) {
+         m.position_us = t;
+         return true;
+     }
++    if (!m.reopen && m.fresh_at == t) {
++        // Just opened there (a re-select at the playback position): already in place.
++        return true;
++    }
+     StreamFormat ignored;
+     m.reopen = false;
+     if (!m.open_at(t, &ignored, error)) {
+@@ -2307,6 +2315,10 @@ void AdaptiveSource::reset_interrupt() {
+     }
+ }
+ 
++void AdaptiveSource::hint_position(int64_t pts_us) {
++    if (pts_us != kNoTime) impl_->position_us = std::max<int64_t>(0, pts_us);
++}
++
+ bool AdaptiveSource::set_speed(double speed, std::string *why) {
+     Impl &m = *impl_;
+     if (!(speed >= 0.25 && speed <= 4.0)) {
+diff --git a/media/src/controller.cpp b/media/src/controller.cpp
+index 2be52e8..ac02dbd 100644
+--- a/media/src/controller.cpp
++++ b/media/src/controller.cpp
+@@ -1089,6 +1089,7 @@ int64_t PlaybackController::Core::stop_for_reselect(PlayState before) {
+     clear_lanes();
+     unload_backend();
+     source_->reset_interrupt();
++    source_->hint_position(at);  // the select() that follows opens there, the seek after it costs nothing
+     return at;
+ }
+ 
+diff --git a/tests/integration/test_adaptive_source.cpp b/tests/integration/test_adaptive_source.cpp
+index a751e63..85ce60f 100644
+--- a/tests/integration/test_adaptive_source.cpp
++++ b/tests/integration/test_adaptive_source.cpp
+@@ -1623,4 +1623,64 @@ TEST("adaptive source: a chosen HLS variant with muxed audio, seamlessly; a size
+     CHECK_EQ(height(n.video_rendition()), 480);
+     REQUIRE(n.select(0, 1, fixed, &f, &err));
+     CHECK_EQ(f.video->height, 120);
++}
++namespace {
++
++// The URLs every request went to, for counting what a source fetched.
++struct CountingTransport final : net::HttpTransport {
++    std::shared_ptr<net::HttpTransport> inner = transport();
++    std::mutex m;
++    std::vector<std::string> urls;
++    net::HttpResponse perform(const net::HttpRequest &req, const async::CancellationToken &token) override {
++        note(req.url);
++        return inner->perform(req, token);
++    }
++    net::HttpResponse stream(const net::HttpRequest &req, const async::CancellationToken &token,
++                             const net::HttpStreamSink &sink) override {
++        note(req.url);
++        return inner->stream(req, token, sink);
++    }
++    std::string describe() const override { return "counting"; }
++    void note(const std::string &u) {
++        std::lock_guard<std::mutex> lock(m);
++        urls.push_back(u);
++    }
++    size_t matching(const std::string &part) {
++        std::lock_guard<std::mutex> lock(m);
++        return static_cast<size_t>(std::count_if(urls.begin(), urls.end(), [&](const std::string &u) {
++            return u.find(part) != std::string::npos;
++        }));
++    }
++};
++
++}  // namespace
++
++TEST("adaptive source: a re-select at a hinted position opens there once; the seek after it fetches nothing") {
++    SKIP_UNLESS_READY();
++    auto counting = std::make_shared<CountingTransport>();
++    AdaptiveSourceOptions o = options();
++    o.http = counting;
++    o.max_ahead_us = 4000000;
++    AdaptiveSource s(o);
++    std::string err;
++    REQUIRE(s.open(url("d.mpd"), &err));
++    StreamFormat f;
++    REQUIRE(s.select(0, 1, starfish_like(), &f, &err));
++    Packet p;
++    for (int i = 0; i < 40; ++i) REQUIRE(s.read(&p, &err) == MediaSource::Read::Packet);
++    // As the controller re-selects after a speed change at 6.5 s: hint, select, seek.
++    REQUIRE(s.set_speed(2.0, &err));
++    s.hint_position(6500000);
++    const size_t before = counting->urls.size();
++    REQUIRE(s.select(0, 1, starfish_pcm(), &f, &err));
++    const size_t after_select = counting->urls.size();
++    REQUIRE(s.seek(6500000, &err));
++    CHECK_EQ(counting->urls.size(), after_select);  // nothing fetched again
++    CHECK_EQ(counting->matching("d-0-00001"), size_t{1});  // the first segment, once, at the start
++    CHECK(after_select > before);
++    const Drained d = drain(s);
++    REQUIRE(!d.video.empty());
++    CHECK(d.video[0].key);
++    CHECK(d.video[0].pts_us >= 6000000 && d.video[0].pts_us < 6050000);  // the segment holding 6.5 s
++    CHECK_EQ(d.video.size(), size_t{100});
+ }
+\ No newline at end of file
+diff --git a/tests/unit/test_media.cpp b/tests/unit/test_media.cpp
+index cf3b36e..e91bab1 100644
+--- a/tests/unit/test_media.cpp
++++ b/tests/unit/test_media.cpp
+@@ -63,6 +63,9 @@ class ScriptedSource : public MediaSource {
+     std::vector<VideoRendition> renditions;
+     std::atomic<int> pinned{-1};
+     std::atomic<int> selects{0};
++    std::atomic<int64_t> hinted{kNoTime};  // hint_position() since the last select()
++    std::atomic<int64_t> hinted_at_select{kNoTime};
++    void hint_position(int64_t pts_us) override { hinted = pts_us; }
+     std::vector<VideoRendition> video_renditions(int64_t) const override {
+         std::vector<VideoRendition> out = renditions;
+         for (size_t i = 0; i < out.size(); ++i) out[i].playing = static_cast<int>(i) == pinned.load();
+@@ -141,6 +144,7 @@ class ScriptedSource : public MediaSource {
+         selected_audio = a;
+         speed_milli = static_cast<int>(speed_ * 1000);
+         ++selects;
++        hinted_at_select = hinted.exchange(kNoTime);
+         if (v >= 0) out->video = VideoFormat{CodecId::H264, 1280, 720, 25};
+         if (v >= 0 && pinned >= 0) {
+             out->video->width = renditions[static_cast<size_t>(pinned.load())].width;
+@@ -1467,6 +1471,9 @@ TEST("controller: set_speed reloads at the position, tells the backend, and the
+     CHECK_EQ(r.log->loaded_fps_milli.load(), 50000);  // 25 fps fed at 50
+     CHECK_EQ(r.log->loaded_speed_milli.load(), 2000);
+     CHECK_EQ(r.source->speed_milli.load(), 2000);
++    // The source was told where the re-select starts: where it is then sought to.
++    CHECK(r.source->hinted_at_select.load() != kNoTime);
++    CHECK_EQ(r.source->hinted_at_select.load(), r.source->last_seek.load());
+     std::this_thread::sleep_for(200ms);
+     const int64_t p0 = r.pc->snapshot().position_us;
+     std::this_thread::sleep_for(500ms);

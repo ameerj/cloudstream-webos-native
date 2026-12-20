@@ -22,8 +22,7 @@
 namespace csweb::player {
 
 std::unique_ptr<wnk::media::MediaBackend> make_backend(const wnk::media::DeviceMediaCaps &device);
-// A quality picked in the player's Tracks dialog: that video rendition, held (no bitrate switching).
-// Empty (height 0): automatic.
+// Optional initial rendition override. The player starts in Auto (height 0) and switches live.
 struct PinnedQuality {
     int height = 0;
     int64_t bandwidth = 0;
@@ -33,6 +32,9 @@ std::unique_ptr<wnk::media::MediaSource> make_source(const runtime::Link &link, 
                                                      const wnk::media::DeviceMediaCaps &device, int max_height = 2160,
                                                      PinnedQuality quality = {},
                                                      bool use_dolby_vision = true);  // false: as HDR10 where the file allows
+// The tallest video rendition make_source lets an adaptive stream pick: `max_height`, and 1080 on a
+// panel that is not UHD.
+int adaptive_max_height(const wnk::media::DeviceMediaCaps &device, int max_height);
 bool is_adaptive(const runtime::Link &link);
 // The content key of a ClearKey link (normalised to hex), empty otherwise.
 wnk::media::ContentKeys clearkey_keys(const runtime::Link &link);

@@ -76,6 +76,26 @@ Label &row_title(View &to, const std::string &text) {
     l.set_bold(true).set_font_size(theme::kHeadline).set_padding({kRowLead, 0, 0, 0});
     return l;
 }
+
+// From a button, enter the row under the button, not at a remembered card far along it.
+void focus_below(Ui &ui, CollectionView &rail, const View &from) {
+    const auto shown = rail.screen_rect();
+    const float x = from.screen_rect().cx();
+    size_t best = rail.focused_index();
+    float distance = -1;
+    for (size_t i = 0; i < rail.count(); i++) {
+        const auto *card = rail.cell(i);
+        if (card == nullptr) continue;
+        const auto r = card->screen_rect();
+        if (r.right() <= shown.x || r.x >= shown.right()) continue;
+        const float d = std::max({0.0f, r.x - x, x - r.right()});
+        if (distance < 0 || d < distance) {
+            best = i;
+            distance = d;
+        }
+    }
+    rail.focus_index(ui, best);
+}
 }  // namespace
 
 HomeScreen::HomeScreen(app::Services &s) : MenuScreen("Home"), s_(s) {
@@ -188,11 +208,13 @@ HomeScreen::HomeScreen(app::Services &s) : MenuScreen("Home"), s_(s) {
     auto &place = add<wnk::ui::Row>(0);
     place.set_align(Align::End, Align::Start);
     place.set_padding({0, 30, 36, 0});
-    auto &corner = place.add<wnk::ui::Row>(14);
+    auto &corner = place.add<wnk::ui::Row>(32);
     corner.set_padding({28, 0, 0, 0});
     corner_ = &corner;
     clock_ = &corner.add<Label>("");
     clock_->set_bold(true).set_font_size(34).set_align(Align::Start, Align::Center);
+    clock_->set_padding({14, 6, 14, 6});
+    clock_->set_background(theme::kBadge, 14);
     provider_button_ = &corner.add<PillButton>("Source", "extensions", PillButton::Style::Ghost,
                                                [this](Ui &ui) { open_provider_picker(ui); }, 76);
     provider_button_->set_max_width(420);  // clear of the hero's poster, clock included
@@ -225,6 +247,8 @@ void HomeScreen::open_resume(Ui &ui, size_t i) {
 }
 
 void HomeScreen::on_show(Ui &ui) {
+    const auto left = s_.router->take_tab_over_home();
+    const bool in_menu = ui.focused() == nullptr || ui.has_focus_within(menu_);
     MenuScreen::on_show(ui);
     if (used_ && keep_resume_) {
         // Back from somewhere else: from now on the hero is the source's.
@@ -234,7 +258,64 @@ void HomeScreen::on_show(Ui &ui) {
     const bool first = !shown_;
     shown_ = true;
     refresh(ui);
+    covered_ = false;
     if (first) focus_start(ui);
+    else if (!restore_card(ui) && in_menu && left != app::Router::Tab::Home) {
+        menu_->focus_tab(ui, left);
+        ui.snap_focus_ring();
+    }
+}
+
+void HomeScreen::on_hide(Ui &ui) {
+    MenuScreen::on_hide(ui);
+    covered_ = true;
+}
+
+std::vector<CollectionView *> HomeScreen::rails() const {
+    std::vector<CollectionView *> out;
+    auto add = [&out](CollectionView *r) {
+        if (r->visible() && r->count() > 0) out.push_back(r);
+    };
+    add(resume_rail_);
+    add(because_rail_);
+    for (const auto &row : rows_) add(row->rail);
+    return out;
+}
+
+void HomeScreen::on_descendant_focused(Ui &ui, View *child, View *focused) {
+    MenuScreen::on_descendant_focused(ui, child, focused);
+    if (covered_) return;  // the Navigator restores a default before on_show if the card was rebuilt
+    back_to_ = {};
+    auto *rail = dynamic_cast<CollectionView *>(focused->parent());
+    if (rail == nullptr) return;
+    back_to_.rail = rail->id();
+    back_to_.index = rail->focused_index();
+    if (rail == resume_rail_ && back_to_.index < resume_.size()) {
+        const auto &show = resume_[back_to_.index].show;
+        back_to_.show = library::Library::show_key(show.provider, show.url);
+    }
+}
+
+bool HomeScreen::restore_card(Ui &ui) {
+    if (!back_to_.rail) return false;
+    for (auto *rail : rails()) {
+        if (rail->id() != back_to_.rail) continue;
+        size_t index = std::min(back_to_.index, rail->count() - 1);
+        if (rail == resume_rail_ && !back_to_.show.empty()) {
+            for (size_t i = 0; i < resume_.size(); i++) {
+                const auto &show = resume_[i].show;
+                if (library::Library::show_key(show.provider, show.url) == back_to_.show) {
+                    index = i;
+                    break;
+                }
+            }
+        }
+        if (!rail->focus_index(ui, index)) return false;
+        ui.snap_focus_ring();
+        return true;
+    }
+    back_to_ = {};
+    return false;
 }
 
 void HomeScreen::focus_source(Ui &ui) {
@@ -278,8 +359,9 @@ void HomeScreen::update_because() {
                             because_rail_->set_visible(any);
                             because_rail_->set_items(because_items_.size(), [this](Ui &, size_t i) {
                                 const auto &it = because_items_[i];
-                                return std::make_unique<PosterCard>(it.name, it.poster_url,
-                                                                    it.year > 0 ? std::to_string(it.year) : std::string());
+                                auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+                                card->look_up_year(s_.card_years, because_provider_, it.url);
+                                return card;
                             });
                             // The most recent show may have changed while this loaded.
                             update_because();
@@ -304,7 +386,8 @@ void HomeScreen::rebuild_resume() {
         if (r.show.live()) line = "Live";
         else if (line.empty() && at && at->duration_ms > at->position_ms)
             line = std::to_string(std::max<int64_t>(1, (at->duration_ms - at->position_ms) / 60000)) + " min left";
-        auto card = std::make_unique<PosterCard>(r.show.name, r.show.poster_url, line, kStillAspect);
+        auto card = std::make_unique<PosterCard>(r.show.name, r.show.poster_url, r.show.year, line, kStillAspect);
+        card->look_up_year(s_.card_years, r.show.provider, r.show.url);
         card->set_seen(r.show.live() ? -1 : at ? library::visual_progress(*at) : 0);
         return card;
     });
@@ -517,6 +600,7 @@ void HomeScreen::refresh(Ui &ui) {
     const std::string stored = wanted_provider();
     if (s_.runtime->state() == runtime::RuntimeClient::State::Failed) {
         show_message("The plugin runtime could not start: " + s_.runtime->last_error(), StateAction::None);
+        phase_ = Phase::RuntimeFailed;
         provider_button_->set_text("Source");
         return;
     }
@@ -547,6 +631,21 @@ void HomeScreen::refresh(Ui &ui) {
         show_message(stored + (failed ? " did not load." : " is not installed any more."),
                      failed ? StateAction::Retry : StateAction::ChooseSource);
         provider_button_->set_text("Source");
+        return;
+    }
+    // A runtime restart is not a source error. Clear its message when this provider returns,
+    // keeping any fresh rows and their focus rather than starting the page over.
+    if (phase_ == Phase::RuntimeFailed && !want.empty() && want == provider_) {
+        if (!fresh_ || rows_.empty()) {
+            load(ui, want);
+            return;
+        }
+        provider_button_->set_text(provider_);
+        phase_ = Phase::Ready;
+        if (can_resume() && keep_resume_) show_resume_hero();
+        else if (page_hero_) show_hero(page_hero_->details);
+        else if (kept_) show_hero(kept_->details);
+        else show_item_as_hero(rows_.front()->items.front());
         return;
     }
     // Other plugins coming and going leave the page alone; so does a message about this source, which
@@ -592,30 +691,45 @@ std::pair<View *, View *> HomeScreen::hero_buttons() const {
 bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     using wnk::input::Action;
     used_ = true;
+    const bool left = e.action == Action::Left, right = e.action == Action::Right;
+    const bool up = e.action == Action::Up, down = e.action == Action::Down;
+    if (e.phase == wnk::input::Phase::Release || !(left || right || up || down) || ui.has_focus_within(menu_))
+        return MenuScreen::on_action(ui, e);
+
     const auto [first, last] = hero_buttons();
-    if (e.phase != wnk::input::Phase::Release && first != nullptr) {
-        // The source button stands in the far corner: from the hero's buttons Up, or Right past the last.
-        const bool at_last = ui.is_focused(last), at_hero = at_last || ui.is_focused(first);
-        if ((e.action == Action::Up && at_hero) || (e.action == Action::Right && at_last)) {
-            focus_source(ui);
-            return true;
-        }
-        // Down to the titles, not to "Clear history", which is nearer (Up from the row reaches it).
-        if (e.action == Action::Down && resume_rail_->visible() && at_hero) return ui.focus_within(resume_rail_);
-        const bool at_top = scroll_->scroll_offset().y < 1;
-        if (at_top && ui.is_focused(provider_button_) && (e.action == Action::Down || e.action == Action::Left)) {
-            ui.focus(last);
-            return true;
-        }
-        // It is in sight from every row: an arrow among the rows must not end on it. Back in update().
-        if (!ui.is_focused(provider_button_)) provider_button_->set_focusable(false);
+    const auto rows = rails();
+    if (ui.is_focused(provider_button_)) {
+        if ((left || down) && last != nullptr) ui.focus(last);
+        else if (left) menu_->focus_tab(ui, SideMenu::Item::Home);
+        else if (down && !rows.empty()) ui.focus_within(rows.front());
+        return true;
+    }
+    const bool hero = first != nullptr && (ui.is_focused(first) || ui.is_focused(last));
+    if (hero || ui.has_focus_within(resume_title_)) {
+        if (up && !hero) focus_start(ui);
+        else if (up || (right && hero && ui.is_focused(last))) focus_source(ui);
+        else if (right && hero) ui.focus(last);
+        else if (left && hero && !ui.is_focused(first)) ui.focus(first);
+        else if (left) menu_->focus_tab(ui, SideMenu::Item::Home);
+        else if (down && !rows.empty()) focus_below(ui, *rows.front(), *ui.focused());
+        return true;
+    }
+    // CollectionView already handled movement within a row. At its ends don't let geometry
+    // jump to another row or the fixed source button, even during a scroll.
+    for (size_t i = 0; i < rows.size(); i++) {
+        if (!ui.has_focus_within(rows[i])) continue;
+        if (left) menu_->focus_tab(ui, SideMenu::Item::Home);
+        else if (up && i > 0) rows[i - 1]->focus_index(ui, rows[i - 1]->focused_index());
+        else if (up && rows[i] == resume_rail_) ui.focus_within(resume_title_);
+        else if (up) focus_start(ui);
+        else if (down && i + 1 < rows.size()) rows[i + 1]->focus_index(ui, rows[i + 1]->focused_index());
+        return true;
     }
     return MenuScreen::on_action(ui, e);
 }
 
 void HomeScreen::update(Ui &ui, float dt) {
     MenuScreen::update(ui, dt);
-    provider_button_->set_focusable(true);
     if (art_wait_ > 0 && (art_wait_ -= dt) <= 0) art_->set_art(art_own_, art_poster_);
     // Nothing behind it over the artwork; a dark shape once rows pass under it.
     wnk::render::Color back = theme::kGlass;
@@ -678,10 +792,11 @@ HomeScreen::Row &HomeScreen::row_for(const std::string &name, bool horizontal) {
 
 void HomeScreen::rebuild_row(Row &row) {
     Row *raw = &row;
-    row.rail->set_items(row.items.size(), [raw](Ui &, size_t i) {
+    row.rail->set_items(row.items.size(), [this, raw](Ui &, size_t i) {
         const auto &it = raw->items[i];
-        return std::make_unique<PosterCard>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string(),
-                                            raw->horizontal ? kStillAspect : 1.5f);
+        auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year, std::string(), raw->horizontal ? kStillAspect : 1.5f);
+        card->look_up_year(s_.card_years, rows_source(), it.url);
+        return card;
     });
 }
 
@@ -826,6 +941,7 @@ void HomeScreen::pick_hero() {
                                 return;
                             }
                             hero_item_ = item;
+                            if (s_.card_years && details->year > 0) s_.card_years->remember(provider, item.url, details->year);
                             show_hero(*details);
                             page_hero_ = library::HomePage::Hero{item, *details};
                             keep_page();
@@ -863,7 +979,7 @@ void HomeScreen::show_hero(const runtime::Details &d) {
     add(type_name(d.type));
     if (d.year > 0) add(std::to_string(d.year));
     if (d.duration > 0) add(std::to_string(d.duration) + " min");
-    if (!d.score.empty() && d.score != "null") add("★ " + d.score);
+    add(runtime::score_label(d.score));
     if (!d.content_rating.empty() && d.content_rating != "null") add(d.content_rating);
     hero_meta_->set_text(meta);
     show_art(d.name, d.year, d.type, d.type == "TvSeries" || !d.episodes.empty(), d.background_url, d.poster_url);

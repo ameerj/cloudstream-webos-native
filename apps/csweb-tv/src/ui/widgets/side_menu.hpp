@@ -19,23 +19,25 @@ namespace csweb::ui {
 
 class SideMenu : public wnk::ui::View {
  public:
-    enum class Item { Home, Search, Library, Extensions, Settings };
+    using Item = app::Router::Tab;
     SideMenu(app::Router &router, Item current);
     // The item of the screen showing this menu (where focus starts on Home).
     wnk::ui::View *current() const { return current_; }
+    void focus_tab(wnk::ui::Ui &ui, Item tab);
     // Out of the arrows' way until the next frame.
     void step_aside();
     std::function<void(wnk::ui::Ui &)> on_leave;  // chosen the page that is already shown
 
  protected:
     void update(wnk::ui::Ui &ui, float dt) override;
+    bool on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) override;
 
  private:
     class Entry;
     class Avatar;
     wnk::ui::View *current_ = nullptr;
     Avatar *avatar_ = nullptr;
-    std::vector<wnk::ui::View *> entries_;
+    std::vector<wnk::ui::View *> entries_;  // in Tab order, then the profile
     bool aside_ = false;
     bool inside_ = false;  // focus was in the menu last frame
     core::Signal::Subscription profile_sub_;

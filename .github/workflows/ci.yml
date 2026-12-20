@@ -9,7 +9,7 @@
 #   runtime-legacy, webos-legacy: the legacy package for TVs with a 32-bit kernel (org.csweb.tv.legacy:
 #            runtime-armv7 and a bundled libcurl, docs/legacy-build.md). Separate jobs, caches and artifacts;
 #            allowed to fail, so they never hold back the jobs above.
-# The kit is checked out at the commit tools/fetch-kit.sh pins. Main build tests use this project's
+# The kit is checked out at the commit tools/fetch-kit.sh pins, with docs/kit-patches applied. Main build tests use this project's
 # own fixtures. The isolated legacy-runtime-test job additionally loads fixed third-party revisions.
 name: CI
 

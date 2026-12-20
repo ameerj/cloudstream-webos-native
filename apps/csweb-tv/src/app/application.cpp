@@ -4,7 +4,9 @@
 
 #include "app/deep_link.hpp"
 #include "core/core_dumps.hpp"
+#include "player/expected_runtime.hpp"
 #include "player/link_priority.hpp"
+#include "player/link_probe.hpp"
 #include "runtime/network_settings.hpp"
 #include "runtime/runtime_install.hpp"
 #include "runtime/runtime_launcher.hpp"
@@ -88,6 +90,11 @@ void Application::on_start(wnk::app::Context &ctx) {
     make_dir(data_dir);
     ui::set_asset_root(app_dir);
     ui::glass::init(ctx.images(), &ctx.pool(), &ctx.dispatcher());
+    kit_images_ = ctx.ui().images();
+    if (kit_images_ != nullptr) {
+        images_ = std::make_unique<ui::SizedImageSource>(*kit_images_, ctx.dispatcher());
+        ctx.ui().set_image_source(images_.get());
+    }
     services_.ctx = &ctx;
 
     settings_ = std::make_unique<settings::SettingsStore>(ctx.store(), ctx.pool());
@@ -163,6 +170,12 @@ void Application::on_start(wnk::app::Context &ctx) {
         proxy_ = std::make_unique<net::ProxyPool>(transport, ctx.pool(), ctx.dispatcher());
         services_.proxy = proxy_.get();
     }
+    prober_ = std::make_unique<player::LinkProber>(ctx.dispatcher());
+    services_.prober = prober_.get();
+    if (http_) {
+        expected_runtime_ = std::make_unique<player::ExpectedRuntimeLookup>(*http_);
+        services_.expected_runtime = expected_runtime_.get();
+    }
 
     plugins::PluginManager::Deps deps;
     deps.http = ctx.http();
@@ -179,6 +192,16 @@ void Application::on_start(wnk::app::Context &ctx) {
     plugin_data_ = std::make_unique<plugins::PluginDataStore>(ctx.store(), data_dir);
     plugin_data_->restore();
     services_.plugin_data = plugin_data_.get();
+
+    search::CardYears::Deps year_deps;
+    year_deps.http = http_.get();
+    year_deps.kv = ctx.store();
+    year_deps.pool = &ctx.pool();
+    year_deps.main = &ctx.dispatcher();
+    year_deps.runtime = runtime_.get();
+    year_deps.has_provider = [this](const std::string &name) { return plugins_ && plugins_->provider(name) != nullptr; };
+    card_years_ = std::make_unique<search::CardYears>(year_deps);
+    services_.card_years = card_years_.get();
 
     runtime_->on_ready = [this] {
         // Before any load: a plugin's load() may already fetch through the chosen resolver.
@@ -254,6 +277,7 @@ void Application::on_start(wnk::app::Context &ctx) {
 }
 
 void Application::on_frame(wnk::app::Context &ctx, float dt) {
+    if (card_years_) card_years_->tick();
     since_data_save_s_ += dt;
     if (since_data_save_s_ < 300) return;
     since_data_save_s_ = 0;
@@ -342,6 +366,11 @@ void Application::on_stop(wnk::app::Context &ctx) {
         nav_ = nullptr;
         screens.reset();
     }
+    // The kit destroys this delegate before the Ui: give the Ui its own source back.
+    if (images_) ui.set_image_source(kit_images_);
+    // Before the runtime stops: its open year lookups would end as failures and be remembered so.
+    services_.card_years = nullptr;
+    card_years_.reset();
     if (runtime_) runtime_->stop();
     if (plugin_data_) plugin_data_->save_now();
 }

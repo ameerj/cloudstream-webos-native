@@ -1,6 +1,6 @@
 # TLS in the plugin runtime
 
-Status 2026-10-19.
+Status 2026-12-04.
 
 ## How plugins reach HTTPS
 
@@ -59,11 +59,64 @@ connection; OkHttp's connection pool still reuses connections). Protocols, ciphe
 checks are wolfJSSE's: with the wrapper, expired.badssl.com and self-signed.badssl.com are still refused.
 Through CloudStream's `app.baseClient`, 12 parallel requests to cinevood.net all completed TLS.
 
-## Known issue: closing some unread responses crashes wolfSSL (open)
+## Closing a socket another thread reads: SIGSEGV in wolfSSL_read (fixed 2026-12-04)
 
-On the host runtime, `GET https://thedaddy.li/` (about 1.3 MB, HTTP/1.1) followed by closing the response
-without reading the body ends in SIGSEGV in `wolfSSL_read` (libwolfssljni → libwolfssl), with or without
-the wrapper above; reading the body first and then closing works. Not reproduced with
-speed.cloudflare.com downloads of 20 KB or 5 MB closed unread. CloudStream plugins normally read bodies
-(`app.get(...).text`/`document`), which works. To investigate: OkHttp's discard-on-close of an HTTP/1.1
-body (short read timeout, then socket close) against wolfJSSE's read after close.
+Seen on the TV (LG OLED48B6GUA): with CineStream, loading the links of an episode (dozens of extractors in
+parallel, several timing out) killed the runtime about 11 s in, every time: `Fatal signal 11 (SIGSEGV)` on an
+OkHttp thread, in `libwolfssl.so.46` under `Java_com_wolfssl_WolfSSLSession_read`, with wolfSSL's
+"SSL error occurred, error = -323" (WANT_READ) still in the registers. The app then had 2 links and "plugin
+runtime stopped". The note that stood here before (`GET https://thedaddy.li/` closed unread, SIGSEGV in
+`wolfSSL_read` on the host) was the same bug.
+
+Cause: wolfJSSE (art_standalone's copy of wolfssljni) shuts down and frees the native session in
+`SSLSocket.close()` at once (`freeSSL`, which frees the session's mutex too), while its input and output streams
+call `WolfSSLSession.read`/`write` without the lock `close()` takes, and the native read loop lets go of the
+session mutex around its `select()`. A thread reading a socket that another thread closes then goes on in
+`wolfSSL_read` on freed memory. OkHttp closes sockets from other threads as a matter of course: Okio's watchdog
+thread closes a socket whose read timed out, and closing a response whose body was not read discards the rest
+for 100 ms, then the watchdog closes the socket under the discarding read. HttpsURLConnection (libcore's OkHttp)
+does the same.
+
+Reproduced on the host (x86_64 dist from the pinned inputs) with `runtime-tests/tls-close/run.sh`: a local TLS
+server sends a 64 MiB body slowly; 16 threads; plain TLS sockets closed by another thread 0-20 ms into the body,
+CloudStream's OkHttp and HttpsURLConnection with responses closed unread. 18 of 18 runtime processes (without and
+with the boot image) died with SIGSEGV in libwolfssl (`wolfSSL_read`, `wolfSSL_negotiate`, ...); so did a single
+OkHttp GET of www.cloudflare.com closed unread.
+
+Fix, in the compat layer: `org.csweb.compat.CloseSafeSSLSocket`. The contexts `TlsSessions` gives out (every
+SSLContext of the runtime) hand out socket factories that wrap each TLS socket. HttpsURLConnection's default
+factory is wrapped too: wolfJSSE names it in the security property `ssl.SocketFactory.provider` instead of
+taking it from an SSLContext. The wrapper counts the reads, writes and handshakes in progress. `close()` marks
+the socket closed, shuts down the input of the plain socket the TLS socket is layered over (OkHttp and
+HttpsURLConnection always layer), so a blocked read returns at once, and leaves the real close (close_notify,
+free, socket close) to the last operation that leaves. `close()` itself never waits, as Okio has one watchdog
+thread for every timeout. Reads and writes after `close()` fail with `SocketException: Socket closed` without
+reaching wolfJSSE. Everything else is wolfJSSE's: protocols, cipher suites, certificate checks (expired and
+self-signed sites still refused), ALPN (`setAlpnProtocols` is passed on; OkHttp talks HTTP/1.1 through
+wolfJSSE, before and after).
+
+After the fix, the same test on x86_64 passes every round, without and with the boot image (and a 20-round soak);
+evidence/runtime-host/tls/20261204-close-under-read.txt. The TV's aarch64 dist (built with the change by
+`tools/build-runtime.sh`) cannot be checked under qemu: ART dies there at start in most runs, with or without
+the change. Still to check on the TV: CineStream's loadLinks for an episode runs to its end without "Fatal
+signal 11" in runtime.log.
+
+Not done: moving to a newer wolfssljni. Upstream reworked `close()` since (deferred free, an interrupt pipe for
+blocked reads), but the runtime's copy is art_standalone's fork with its own changes, part of the boot class
+path and the boot image; replacing it means building art_standalone's wolfssljni and the boot image ourselves.
+
+Limit: a TLS socket that connected itself (`createSocket(host, port)`, not layered over a plain socket) has
+nothing to shut down: `close()` still never frees it under a read, but that read ends only with the next data
+or its SO_TIMEOUT.
+
+## Known issue: concurrent handshakes to one host (open)
+
+Found while testing the above, and not caused by it (the same with the runtime before): 16 threads x 60
+sequential OkHttp requests with `Connection: close` to one local TLS 1.3 server, about 960 handshakes per
+process. In 3 of 18 processes the runtime died with SIGILL in libwolfssl (the `ud2` of a memcpy bounds check in
+certificate code, called from wolfJSSE's JNI), and a few handshakes failed with "received alert fatal error
+(-313)", the server reporting `BINDER_DOES_NOT_VERIFY`: the client offered a TLS 1.3 resumption (PSK) with the
+wrong key. A likely cause: with its client session cache at size 0, wolfJSSE still puts every closed session in
+its unsynchronised session store before evicting it, so a concurrent handshake to the same host and port can
+find another connection's session for a moment and resume it. Not seen on the TV so far. To investigate: keep
+wolfJSSE from storing client sessions at all.

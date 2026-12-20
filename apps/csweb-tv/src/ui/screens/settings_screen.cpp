@@ -14,6 +14,7 @@
 #include "ui/widgets/pill_button.hpp"
 #include "ui/widgets/sheet_row.hpp"
 #include "ui/widgets/side_menu.hpp"
+#include "ui/widgets/subtitle_appearance.hpp"
 
 #include "wnk/log.hpp"
 #include "wnk/ui/forms.hpp"
@@ -68,7 +69,6 @@ int seek_index(long long seconds) {
     }
     return 1;
 }
-constexpr int kSubtitleSizes[] = {75, 100, 125, 150, 175, 200};
 
 // Proxy countries: every country ProxyScrape's free list had proxies for on 2026-11-23 (its
 // proxies/countries/<code>/ files), by name. A country that has none at the moment reports that.
@@ -235,6 +235,14 @@ SettingsScreen::SettingsScreen(app::Services &s) : MenuScreen("Settings"), s_(s)
     player.add<Toggle>("Autoplay next episode", st->get_bool(settings::kAutoplayNext, true), [st](Ui &, bool on) {
         st->set(settings::kAutoplayNext, on);
     }).name = "settings.autoplay";
+    player.add<Toggle>("Hide sources of a different length", settings::hide_wrong_duration_sources(*st), [st](Ui &, bool on) {
+        st->set(settings::kHideWrongDuration, on);
+    }).set_description("Move mismatches to Different video once a matching source is found")
+      .name = "settings.hide_wrong_duration";
+    player.add<Toggle>("Start once a suitable source is found", settings::auto_start_matching_source(*st),
+                     [st](Ui &, bool on) { st->set(settings::kAutoStartMatching, on); })
+        .set_description("Play the first suitable source without waiting for other links")
+        .name = "settings.auto_start";
     choice_row(player, "Seek time with controls shown", seek_options(), seek_index(st->get_int(settings::kSeekOn, 10)),
                      [st](Ui &, int i) { st->set(settings::kSeekOn, kSeekValues[i]); })
         .name = "settings.seek_on";
@@ -256,14 +264,7 @@ SettingsScreen::SettingsScreen(app::Services &s) : MenuScreen("Settings"), s_(s)
         });
         c.set_description("Subtitles in this language turn on when a video has them");
         c.name = "settings.sub_lang";
-        std::vector<std::string> sizes;
-        int size_sel = 1;
-        for (int i = 0; i < 6; i++) {
-            sizes.push_back(std::to_string(kSubtitleSizes[i]) + " %");
-            if (kSubtitleSizes[i] == st->get_int(settings::kSubtitleSize, 100)) size_sel = i;
-        }
-        choice_row(subtitles, "Text size", sizes, size_sel, [st](Ui &, int i) { st->set(settings::kSubtitleSize, kSubtitleSizes[i]); })
-            .name = "settings.sub_size";
+        add_subtitle_appearance_controls(subtitles, *st);
         subtitles.add<Toggle>("Dark box behind the text", st->get_bool(settings::kSubtitleBox, false), [st](Ui &, bool on) {
             st->set(settings::kSubtitleBox, on);
         }).name = "settings.sub_box";

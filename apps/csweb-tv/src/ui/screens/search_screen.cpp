@@ -354,9 +354,11 @@ void SearchScreen::search(Ui &, const std::string &raw) {
                     g->title->set_bold(true).set_font_size(theme::kHeadline).set_padding({kRowLead, 10, 0, 0});
                     g->rail = &add_card_row(*results_, kCell);
                     Group *raw = g.get();
-                    g->rail->set_items(raw->items.size(), [raw](Ui &, size_t i) {
+                    g->rail->set_items(raw->items.size(), [this, raw](Ui &, size_t i) {
                         const auto &it = raw->items[i];
-                        return std::make_unique<PosterCard>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string());
+                        auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+                        card->look_up_year(s_.card_years, raw->provider, it.url);
+                        return card;
                     });
                     g->rail->on_activate = [this, raw](Ui &ui, size_t i) {
                         if (i < raw->items.size()) s_.router->open_details(ui, raw->provider, raw->items[i]);

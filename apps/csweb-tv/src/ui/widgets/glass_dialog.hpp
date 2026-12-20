@@ -25,6 +25,12 @@ class GlassDialog : public wnk::ui::Dialog {
     wnk::ui::Column &add_list(float gap = 14);
     static constexpr float content_width(float panel_width) { return panel_width - 2 * kPadding; }
     void set_panel_width(float width);
+    void set_scrim(bool on) { scrim_ = on; }
+    GlassDialog &anchor_top_right(wnk::Point p) {
+        anchor_ = p;
+        invalidate();
+        return *this;
+    }
     void set_title_size(float size);
     std::function<bool(wnk::ui::Ui &, const wnk::input::ActionEvent &)> on_key;  // before the dialog; true: done
     wnk::ui::Button &add_button(std::string text, wnk::ui::ClickHandler on_click = {});
@@ -36,6 +42,8 @@ class GlassDialog : public wnk::ui::Dialog {
     void draw(wnk::ui::Ui &ui) override;
 
  private:
+    bool scrim_ = true;
+    wnk::Point anchor_{};
     bool asks() const;  // only a question and its buttons
     float natural_height(wnk::ui::Ui &ui, wnk::Size room);
 };

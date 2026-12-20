@@ -11,7 +11,7 @@
 //   seek time            android_tv_interface_{on,off}_seek_key   FullScreenPlayer
 //   show cast            show_cast_in_details_key ResultFragmentTv
 //   subtitle language    subs_auto_select         SubtitlesFragment.getAutoSelectLanguageTagIETF
-// plus the subtitle look the kit can draw (size and outline or box; CloudStream's SaveCaptionStyle
+// plus the subtitle look the kit can draw (size, color and outline or box; CloudStream's SaveCaptionStyle
 // has more, which SubtitleView does not support).
 #pragma once
 
@@ -41,10 +41,20 @@ inline constexpr const char *kTitleDetails = "csweb_title_details";  // what plu
 inline constexpr const char *kCastPhotos = "csweb_cast_photos";  // look missing ones up on TMDB; on by default
 inline constexpr const char *kSubtitleLang = "subs_auto_select";
 inline constexpr const char *kSubtitleSize = "csweb_subtitle_size";  // percent of the default size
+inline constexpr const char *kSubtitleColor = "csweb_subtitle_color";
+inline constexpr const char *kSubtitleGray = "csweb_subtitle_gray";  // equal RGB channels, 0–255
 inline constexpr const char *kSubtitleBox = "csweb_subtitle_box";    // dark box instead of an outline
 inline constexpr const char *kPreferDolbyVision = "csweb_prefer_dolby_vision";  // prioritize Dolby Vision streams
 inline constexpr const char *kPreferDolbyAtmos = "csweb_prefer_dolby_atmos";    // prioritize Dolby Atmos streams
+// The CloudStream fork for Fire TV's HideWrongDurationSources: once a source is as long as expected,
+// sources of another length are moved to "Different video" and not played by themselves (on by default).
+inline constexpr const char *kHideWrongDuration = "csweb_hide_wrong_duration_sources";
+// The fork's AutoSkipLoading: playback starts once a source's video could be read and is as long as
+// expected, and a source the player picked that does not start within 20 s is replaced (on by default).
+inline constexpr const char *kAutoStartMatching = "csweb_auto_start_matching_source";
 inline constexpr const char *kDns = "dns_key";  // DNS over HTTPS (SettingsGeneral), CloudStream's dns_pref_values
+// The player's playback speed, kept for the next videos (DataStoreHelper.playBackSpeed, per account).
+inline constexpr const char *kPlaybackSpeed = "playback_speed";
 
 // CloudStream's "DNS over HTTPS" choices (arrays dns_pref / dns_pref_values; 3, OpenDNS, is unused).
 struct DnsChoice {
@@ -113,6 +123,14 @@ const std::vector<int> &quality_choices();  // 2160 … 144, as CloudStream list
 int preferred_max_height(const SettingsStore &s);
 bool prefer_dolby_vision(const SettingsStore &s);
 bool prefer_dolby_atmos(const SettingsStore &s);
+bool hide_wrong_duration_sources(const SettingsStore &s);
+bool auto_start_matching_source(const SettingsStore &s);
+
+// Playback speeds the player offers (0.5 to 2), the one kept for the next videos (1 when unset or
+// out of the kit's 0.25-4 range), and how a speed reads ("1x", "1.25x", "0.5x").
+const std::vector<double> &speed_choices();
+double playback_speed(const SettingsStore &s);
+std::string speed_label(double speed);
 
 // Subtitle languages offered for auto-select: IETF tag and English name. The first entry is "None" ("").
 struct Language {

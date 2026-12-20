@@ -9,6 +9,7 @@ import java.security.Security;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLContextSpi;
@@ -30,6 +31,12 @@ import javax.net.ssl.TrustManager;
  * wolfJSSE has no setting for this, and OkHttp makes its own SSLContext for each client, so a provider
  * placed first gives out the same provider's contexts with the cache turned off. Everything else
  * (protocols, cipher suites, certificate and host name checks) is the wrapped provider's own.
+ *
+ * The contexts' socket factories also wrap each TLS socket in a CloseSafeSSLSocket: wolfJSSE frees a
+ * socket's native session in close() even while another thread reads it, which crashed the runtime. The
+ * runtime's default socket factory (SSLSocketFactory.getDefault(), which HttpsURLConnection uses) is named
+ * by the security property ssl.SocketFactory.provider rather than taken from an SSLContext, so
+ * HttpsURLConnection gets that factory wrapped the same way; its session cache stays as it was.
  */
 public final class TlsSessions {
     public static final String PROVIDER = "CswebTlsNoResume";
@@ -37,7 +44,8 @@ public final class TlsSessions {
     private TlsSessions() {}
 
     /**
-     * Places the wrapper first. Wraps the provider that currently serves SSLContext "TLS"; returns its
+     * Places the wrapper first, and makes HttpsURLConnection's default sockets safe to close when its default
+     * factory is not an SSLContext's. Wraps the provider that currently serves SSLContext "TLS"; returns its
      * name, or null if there is none. Safe to call more than once.
      */
     public static synchronized String install() {
@@ -52,6 +60,9 @@ public final class TlsSessions {
         }
         if (base == null) return null;
         Security.insertProviderAt(new Wrapper(base), 1);
+        if (Security.getProperty("ssl.SocketFactory.provider") != null) {
+            HttpsURLConnection.setDefaultSSLSocketFactory(CloseSafeSSLSocket.Factory.ofDefault());
+        }
         return base.getName();
     }
 
@@ -89,6 +100,8 @@ public final class TlsSessions {
 
     static final class NoResumeContext extends SSLContextSpi {
         private final SSLContext d;
+        private SSLSocketFactory baseFactory;
+        private SSLSocketFactory factory;
 
         NoResumeContext(SSLContext d) {
             this.d = d;
@@ -105,9 +118,15 @@ public final class TlsSessions {
             noCache(d);
         }
 
+        /** The wrapped context's socket factory, its sockets safe to close from any thread (CloseSafeSSLSocket). */
         @Override
-        protected SSLSocketFactory engineGetSocketFactory() {
-            return d.getSocketFactory();
+        protected synchronized SSLSocketFactory engineGetSocketFactory() {
+            SSLSocketFactory base = d.getSocketFactory();
+            if (base != baseFactory) {
+                baseFactory = base;
+                factory = new CloseSafeSSLSocket.Factory(base);
+            }
+            return factory;
         }
 
         @Override

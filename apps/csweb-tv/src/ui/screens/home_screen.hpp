@@ -44,11 +44,13 @@ class HomeScreen : public MenuScreen {
     explicit HomeScreen(app::Services &s);
     ~HomeScreen() override;
     void on_show(wnk::ui::Ui &ui) override;
+    void on_hide(wnk::ui::Ui &ui) override;
 
  protected:
     void focus_page(wnk::ui::Ui &ui) override { focus_start(ui); }
     void update(wnk::ui::Ui &ui, float dt) override;
     bool on_action(wnk::ui::Ui &ui, const wnk::input::ActionEvent &e) override;
+    void on_descendant_focused(wnk::ui::Ui &ui, wnk::ui::View *child, wnk::ui::View *focused) override;
 
  private:
     struct Row {
@@ -76,6 +78,8 @@ class HomeScreen : public MenuScreen {
     bool show_kept_page();
     void show_kept_hero();
     void focus_start(wnk::ui::Ui &ui);  // Resume, or whatever the hero offers
+    std::vector<wnk::ui::CollectionView *> rails() const;
+    bool restore_card(wnk::ui::Ui &ui);
     void finish_page();  // the source has answered everything: kept rows it did not send go
     void keep_page();
     // The source whose rows are shown: chosen but not loaded yet, or provider_.
@@ -84,7 +88,7 @@ class HomeScreen : public MenuScreen {
     void pick_hero();
     void show_hero(const runtime::Details &d);
     void open_provider_picker(wnk::ui::Ui &ui);
-    enum class Phase { Loading, Message, Ready };
+    enum class Phase { Loading, Message, RuntimeFailed, Ready };
     enum class StateAction { None, Extensions, ChooseSource, Retry };  // Retry comes with Choose a source
     std::string wanted_provider() const;  // the stored choice, loaded or not; "" for none
     void clear_page();                    // the source's rows and featured title go
@@ -142,6 +146,12 @@ class HomeScreen : public MenuScreen {
     float art_wait_ = 0;                   // above 0: waiting for TMDB
 
     bool shown_ = false;
+    bool covered_ = false;
+    struct BackTo {
+        wnk::ui::ViewId rail = 0;
+        size_t index = 0;
+        std::string show;  // Continue watching can move the show to the front while Home is hidden
+    } back_to_;
     double requested_ms_ = 0;      // when the current source's rows were asked for
     bool first_row_logged_ = false;
     void focus_source(wnk::ui::Ui &ui);  // the source button, with the page at its top

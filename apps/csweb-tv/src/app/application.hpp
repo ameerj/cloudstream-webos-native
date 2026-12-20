@@ -14,6 +14,7 @@
 #include "app/services.hpp"
 #include "core/stall_sampler.hpp"
 #include "ui/dialogs/plugin_dialog_host.hpp"
+#include "ui/widgets/sized_image_source.hpp"
 
 #include "wnk/app/app.hpp"
 
@@ -39,12 +40,18 @@ class Application : public wnk::app::Delegate {
     std::unique_ptr<runtime::RuntimeClient> runtime_;
     std::unique_ptr<torrent::TorrentService> torrent_;
     std::unique_ptr<net::ProxyPool> proxy_;
+    std::unique_ptr<player::LinkProber> prober_;
+    std::unique_ptr<player::ExpectedRuntimeLookup> expected_runtime_;
     std::unique_ptr<plugins::PluginManager> plugins_;
     std::unique_ptr<plugins::PluginDataStore> plugin_data_;
     std::unique_ptr<wnk::net::HttpClient> http_;
+    std::unique_ptr<search::CardYears> card_years_;  // after http_ and runtime_: destroyed before them
     std::unique_ptr<Router> router_;
     std::unique_ptr<ui::PluginDialogHost> dialogs_;
     std::unique_ptr<core::StallSampler> stalls_;
+    // In front of the kit's image source (kit_images_) for every image widget, until on_stop.
+    std::unique_ptr<ui::SizedImageSource> images_;
+    wnk::ui::ImageSource *kit_images_ = nullptr;
     void open_link(wnk::ui::Ui &ui, const std::string &params_json);
     void run_pending_search(wnk::ui::Ui &ui);
     void add_repository_from_link(wnk::ui::Ui &ui, const std::string &url);

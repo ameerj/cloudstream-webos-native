@@ -181,8 +181,8 @@ public final class Main {
      * loader's compile classpath.
      */
     static void initApp(File data) {
-        // Before any HTTP client exists: no TLS session resumption (wolfJSSE's shared session cache breaks
-        // concurrent handshakes, docs/runtime/tls.md).
+        // Before any HTTP client exists: no TLS session resumption, and TLS sockets safe to close from any
+        // thread (wolfJSSE breaks concurrent handshakes and frees sessions under reads, docs/runtime/tls.md).
         try {
             String wrapped = org.csweb.compat.TlsSessions.install();
             if (wrapped == null) System.err.println("csweb: no SSLContext provider to wrap");

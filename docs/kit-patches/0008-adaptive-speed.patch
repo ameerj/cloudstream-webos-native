@@ -1,0 +1,347 @@
+From ae7469d0567260e1a56d7bd1b1b400928f0db27d Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 02:16:13 -0500
+Subject: [PATCH] Media: playback speed for VOD DASH and HLS
+
+AdaptiveSource::set_speed applies the speed to every FfmpegSource it opens
+from the next select() on (seeks, bitrate switches, Period changes, another
+audio track), so audio in its own rendition and audio muxed into the video's
+segments are both decoded to stereo PCM and time-stretched, pitch kept.
+Live presentations stay at 1x. While sped up, bitrate switching leaves out
+rungs whose frame rate times the speed passes kMaxFedFrameRate (60.5, the
+controller's bound, now shared), and a lane whose demuxer states no frame
+rate takes the manifest's.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ docs/AGENT-APP-GUIDE.md                     |   2 +-
+ docs/research/NATIVE-MEDIA.md               |   6 +-
+ media/include/wnk/media/adaptive_source.hpp |   8 ++
+ media/include/wnk/media/controller.hpp      |   2 +-
+ media/include/wnk/media/media.hpp           |   3 +
+ media/src/adaptive_source.cpp               |  23 ++-
+ media/src/controller.cpp                    |   2 +-
+ tests/integration/test_adaptive_source.cpp  | 146 ++++++++++++++++++++
+ 8 files changed, 186 insertions(+), 6 deletions(-)
+
+diff --git a/docs/AGENT-APP-GUIDE.md b/docs/AGENT-APP-GUIDE.md
+index 363ec18..8b9d9b6 100644
+--- a/docs/AGENT-APP-GUIDE.md
++++ b/docs/AGENT-APP-GUIDE.md
+@@ -370,7 +370,7 @@ stubbing a lookalike.
+ | Styled ASS/SSA subtitles | `SubtitleView::set_ass_track` with the track's `ass_header` and `snapshot().info.fonts`, plus `set_clock`. Example D. |
+ | Subtitle file next to the video (`.srt`, `.vtt`, `.ass`) | `load_subtitle_file` on a worker, then `controller->add_subtitle_track`. Example D's `{"subs"}`. |
+ | Audio language / track menu | `snapshot().info.tracks` lists them; `set_audio_track(index)` while playing or paused; `snapshot().audio_track` is the one playing. Example D's `open_tracks`. |
+-| Playback speed (0.5x-2x) | `set_speed(s)` while playing or paused; `snapshot().speed` is the one in force. File sources only; refused for DASH/HLS and where the fed frame rate would pass 60 fps. Audio is stereo while sped up. Example D's track menu. |
++| Playback speed (0.5x-2x) | `set_speed(s)` while playing or paused; `snapshot().speed` is the one in force. Files and VOD DASH/HLS; refused for live streams and where the fed frame rate would pass 60 fps. Audio is stereo while sped up. Example D's track menu. |
+ | Video visible behind the UI | `ui.set_clear_color(wnk::render::kTransparent)` while the player screen is showing. Restore with `std::nullopt` on hide. |
+ | Another app covering this one | `on_lifecycle`: `pause_and_release()` on `Suspended`, resume when `Resuming` returns to `Running`. |
+ | Device model, webOS release, GLES limits | `ctx.device()`, `ctx.capabilities()`. |
+diff --git a/docs/research/NATIVE-MEDIA.md b/docs/research/NATIVE-MEDIA.md
+index b626bfc..3fac9a7 100644
+--- a/docs/research/NATIVE-MEDIA.md
++++ b/docs/research/NATIVE-MEDIA.md
+@@ -139,8 +139,10 @@ Packets keep content time; the backend divides every timestamp it gives the deco
+ (`MediaBackend::to_sink`) and reports positions multiplied back, so the decoder plays at its own 1x
+ and is told the frame rate it is actually fed. The source decodes the audio to stereo PCM and
+ time-stretches it with `TimeStretch` (WSOLA, pitch kept; host-tested at 0.5-2x: length within 50 ms,
+-pitch within 4 Hz, no clicks). A change reloads the decoder at the position; a speed whose fed frame
+-rate would pass 60 fps, DASH/HLS, and audio that cannot be decoded are refused.
++pitch within 4 Hz, no clicks). `AdaptiveSource` does the same in every rendition it opens (separate
++audio, or audio muxed into the video's segments), so seeks and bitrate switches keep the speed; a live
++presentation stays at 1x. A change reloads the decoder at the position; a speed whose fed frame
++rate would pass 60 fps, live streams, and audio that cannot be decoded are refused.
+ 
+ Measured on the OLED65C1PTB (player 0.27.0, 2026-10-29), a 24 fps H.264+AAC clip: the sink displayed
+ 36 fps at 1.5x, 48 at 2x and 12 at 0.5x, the position advanced at that rate, a native seek at 2x
+diff --git a/media/include/wnk/media/adaptive_source.hpp b/media/include/wnk/media/adaptive_source.hpp
+index 93e182d..e96a964 100644
+--- a/media/include/wnk/media/adaptive_source.hpp
++++ b/media/include/wnk/media/adaptive_source.hpp
+@@ -24,6 +24,11 @@
+ //   seek()    reopens each rendition at the segment holding the target (the audio one at or before the
+ //             video's), so the first video packet is the segment's keyframe; nothing before the
+ //             target is downloaded.
++//   speed     set_speed() (VOD only) applies from the next select() to every rendition opened after
++//             it: seeks, bitrate switches, Period changes and another audio track. Each inner
++//             FfmpegSource decodes its audio, separate or muxed into the video's segments, to stereo
++//             PCM and time-stretches it (pitch kept); the picture is untouched. Bitrate switching
++//             then leaves out renditions whose frame rate times the speed passes kMaxFedFrameRate.
+ //
+ //   subtitles text tracks of the manifest are offered as Subtitle tracks after the audio ones: HLS
+ //             WebVTT playlists (cue times placed through X-TIMESTAMP-MAP), DASH text/vtt and
+@@ -143,6 +148,9 @@ class AdaptiveSource : public MediaSource {
+     bool seek(int64_t pts_us, std::string *error) override;
+     void interrupt() override;
+     void reset_interrupt() override;
++    // Any speed from 0.25 to 4 for VOD; a live presentation stays at 1x (it would run out of, or
++    // fall behind, what the server publishes).
++    bool set_speed(double speed, std::string *why) override;
+ 
+     const Presentation &presentation() const;
+     // Rendition indices in use (after select), -1 if none.
+diff --git a/media/include/wnk/media/controller.hpp b/media/include/wnk/media/controller.hpp
+index 67b7c3a..4653ae0 100644
+--- a/media/include/wnk/media/controller.hpp
++++ b/media/include/wnk/media/controller.hpp
+@@ -156,7 +156,7 @@ class PlaybackController {
+     // done in the app: the source time-stretches the audio to stereo PCM (pitch kept) and the backend
+     // divides every timestamp by the speed, so the decoder plays at its own 1x. The decoder is
+     // reloaded (a short gap), as for an audio track. Refused, and logged, where the source cannot
+-    // (DASH/HLS, audio it cannot decode) or where the fed frame rate would pass 60 fps. Ignored
++    // (live DASH/HLS, audio it cannot decode) or where the fed frame rate would pass 60 fps. Ignored
+     // before Ready; a new open() starts at 1x. snapshot().speed says what is in force.
+     void set_speed(double speed);
+ 
+diff --git a/media/include/wnk/media/media.hpp b/media/include/wnk/media/media.hpp
+index d00ffe0..8cd4dbb 100644
+--- a/media/include/wnk/media/media.hpp
++++ b/media/include/wnk/media/media.hpp
+@@ -34,6 +34,9 @@
+ namespace wnk::media {
+ 
+ inline constexpr int64_t kNoTime = INT64_MIN;
++// The most frames a second a decoder is fed (PlaybackController::set_speed multiplies the stream's rate
++// by the speed): PlxNative keeps sped-up playback within 60 fps.
++inline constexpr double kMaxFedFrameRate = 60.5;
+ 
+ enum class CodecId : uint8_t { Unknown, H264, Hevc, Vp9, Av1, Aac, Ac3, Eac3, Mp3, Opus, PcmS16 };
+ const char *codec_name(CodecId c);
+diff --git a/media/src/adaptive_source.cpp b/media/src/adaptive_source.cpp
+index 90eda01..05e5021 100644
+--- a/media/src/adaptive_source.cpp
++++ b/media/src/adaptive_source.cpp
+@@ -422,6 +422,7 @@ struct AdaptiveSource::Impl {
+     int sel_audio = -1;        // rendition of a separate audio lane
+     int64_t position_us = 0;   // where the next select() starts
+     bool reopen = false;       // a seek was interrupted while reopening: reopen at position_us first
++    double speed = 1.0;        // set_speed(): every inner source opened from the next select() on
+     int64_t hls_origin_us = kNoTime;
+     // Live.
+     bool live_ended = false;               // the presentation stopped being live (HLS ENDLIST, static MPD)
+@@ -699,6 +700,7 @@ struct AdaptiveSource::Impl {
+                 so.decryption_keys = opt.keys;  // also for encryption the manifest does not declare
+                 so.decryption_default_key = sample_key_hex;
+                 auto src = std::make_unique<FfmpegSource>(std::move(so));
++                src->set_speed(speed, nullptr);  // its audio is stretched by select() below
+                 src->set_time_origin(hls ? hls_origin_us : span.part ? origin_of(*span.part) : r.time_origin_us);
+                 s = src.get();
+                 std::lock_guard<std::mutex> lock(lanes_mutex);
+@@ -745,6 +747,8 @@ struct AdaptiveSource::Impl {
+             if (p >= 0 && p != 7) fmt->video->dolby_vision_profile = p;  // 7 is dual-layer
+         }
+         if (fmt->audio && fmt->audio->codec == CodecId::Eac3 && r.atmos) fmt->audio->atmos = true;
++        // MPEG-TS often states no average frame rate; the controller needs one to bound sped-up feeding.
++        if (fmt->video && fmt->video->frame_rate <= 0 && r.frame_rate > 0) fmt->video->frame_rate = r.frame_rate;
+         return true;
+     }
+ 
+@@ -2154,7 +2158,10 @@ bool AdaptiveSource::select(int video_track, int audio_track, const BackendCaps
+         const Rendition &cur = m.pres.renditions[static_cast<size_t>(m.video)];
+         for (int k : m.ladder) {
+             const Rendition &r = m.pres.renditions[static_cast<size_t>(k)];
+-            if (caps.adaptive_resolution || (r.width == cur.width && r.height == cur.height)) m.active_ladder.push_back(k);
++            if (!caps.adaptive_resolution && (r.width != cur.width || r.height != cur.height)) continue;
++            // Sped up, the decoder is fed frame rate x speed: no rung that would pass the bound.
++            if (k != m.video && r.frame_rate > 0 && r.frame_rate * m.speed > kMaxFedFrameRate) continue;
++            m.active_ladder.push_back(k);
+         }
+     }
+     {
+@@ -2352,4 +2359,18 @@ void AdaptiveSource::reset_interrupt() {
+     }
+ }
+ 
++bool AdaptiveSource::set_speed(double speed, std::string *why) {
++    Impl &m = *impl_;
++    if (!(speed >= 0.25 && speed <= 4.0)) {
++        if (why != nullptr) *why = "speed out of range";
++        return false;
++    }
++    if (speed != 1.0 && m.pres.live) {
++        if (why != nullptr) *why = "a live stream plays at 1x";
++        return false;
++    }
++    m.speed = speed;
++    return true;
++}
++
+ }  // namespace wnk::media
+diff --git a/media/src/controller.cpp b/media/src/controller.cpp
+index 58f9573..cec7eaa 100644
+--- a/media/src/controller.cpp
++++ b/media/src/controller.cpp
+@@ -948,7 +948,7 @@ void PlaybackController::Core::do_speed(double speed) {
+     }
+     if (std::abs(speed - current) < 1e-6) return;
+     // The decoder takes the frames that many times faster; PlxNative keeps that within 60 fps.
+-    if (format.video && format.video->frame_rate > 0 && format.video->frame_rate * speed > 60.5) {
++    if (format.video && format.video->frame_rate > 0 && format.video->frame_rate * speed > kMaxFedFrameRate) {
+         WNK_LOGW(kCat, "speed %.2fx refused: %.3f fps would be fed at %.1f fps", speed, format.video->frame_rate,
+                  format.video->frame_rate * speed);
+         return;
+diff --git a/tests/integration/test_adaptive_source.cpp b/tests/integration/test_adaptive_source.cpp
+index fe74610..c276e53 100644
+--- a/tests/integration/test_adaptive_source.cpp
++++ b/tests/integration/test_adaptive_source.cpp
+@@ -132,6 +132,15 @@ bool make_presentations() {
+             "-master_pl_name ha.m3u8 -var_stream_map 'v:0,agroup:alo v:1,agroup:ahi "
+             "a:0,agroup:alo,language:en,name:alo a:1,agroup:ahi,language:en,name:ahi' 'ha_%v.m3u8'";
+         if (std::system(hls_tiers.c_str()) != 0) return false;
++        // HLS MPEG-TS variants with the audio muxed into each: 160x120 and 640x480, 20 s.
++        const std::string hls_muxed =
++            "cd '" + d + "' && ffmpeg -hide_banner -loglevel error -y "
++            "-f lavfi -i testsrc2=size=640x480:rate=25:duration=20 "
++            "-f lavfi -i sine=frequency=440:sample_rate=48000:duration=20 -map 0:v -map 0:v -map 1:a -map 1:a "
++            "-c:v libx264 -g 25 -keyint_min 25 -sc_threshold 0 -c:a aac -s:v:0 160x120 -b:v:0 100k "
++            "-s:v:1 640x480 -b:v:1 1500k -f hls -hls_time 2 -hls_playlist_type vod "
++            "-hls_segment_filename 'hm_%v_%03d.ts' -master_pl_name hm.m3u8 -var_stream_map 'v:0,a:0 v:1,a:1' 'hm_%v.m3u8'";
++        if (std::system(hls_muxed.c_str()) != 0) return false;
+         // Subtitles: ten cues "Cue N" at N.2-N.8 s, as HLS WebVTT segments (no X-TIMESTAMP-MAP from
+         // ffmpeg) and as a DASH text/vtt file added to a copy of d.mpd.
+         std::string srt, vtt = "WEBVTT\n\n";
+@@ -1540,3 +1549,140 @@ TEST("adaptive source: the video rendition follows codec preference, size and ba
+     o.dolby_vision = true;
+     CHECK_EQ(choose_video(p5, o), 0);
+ }
++
++namespace {
++
++BackendCaps starfish_pcm() {
++    BackendCaps c = starfish_like();
++    c.audio_codecs.push_back(CodecId::PcmS16);
++    c.pcm_max_channels = 2;
++    c.pcm_rates = {44100, 48000};
++    return c;
++}
++
++// Sped-up audio: whether every packet is stereo PCM whose duration is content time (its frames times
++// the speed), and how many seconds of sound came out.
++struct Sped {
++    bool stretched = true;
++    double seconds = 0;
++};
++
++Sped sped(const std::vector<Packet> &audio, int rate, double speed) {
++    Sped s;
++    for (const Packet &p : audio) {
++        const double frames = static_cast<double>(p.data.size()) / 4;
++        s.seconds += frames / rate;
++        s.stretched = s.stretched && p.data.size() % 4 == 0 &&
++                      std::abs(frames / rate * speed * 1e6 - static_cast<double>(p.duration_us)) < 1000;
++    }
++    return s;
++}
++
++}  // namespace
++
++TEST("adaptive source: speed stretches separate and muxed audio to stereo PCM, also after a seek") {
++    SKIP_UNLESS_READY();
++    for (const char *name : {"d.mpd", "f.m3u8", "ts.m3u8"}) {
++        AdaptiveSource s(options());
++        std::string err;
++        REQUIRE(s.open(url(name), &err));
++        REQUIRE(s.set_speed(2.0, &err));
++        StreamFormat f;
++        REQUIRE(s.select(0, s.info().best(TrackType::Audio)->index, starfish_pcm(), &f, &err));
++        REQUIRE(f.audio && f.video);
++        CHECK(f.audio->codec == CodecId::PcmS16);  // not passed through, though the backend takes AAC
++        CHECK_EQ(f.audio->channels, 2);
++        Drained d = drain(s);
++        CHECK_EQ(d.video.size(), size_t{250});  // the picture is untouched
++        REQUIRE(!d.audio.empty());
++        Sped a = sped(d.audio, f.audio->sample_rate, 2.0);
++        CHECK(a.stretched);
++        CHECK(std::abs(a.seconds - 5.0) < 0.15);  // 10 s of content in 5 s of sound
++        CHECK(d.audio.back().pts_us > 9500000);   // stamped in content time
++        REQUIRE(s.seek(4000000, &err));
++        d = drain(s);
++        REQUIRE(!d.audio.empty());
++        a = sped(d.audio, f.audio->sample_rate, 2.0);
++        CHECK(a.stretched);
++        CHECK(std::abs(a.seconds - 3.0) < 0.15);
++        std::printf("  %s: %.3f s of sound for the 6 s after the seek\n", name, a.seconds);
++    }
++}
++
++TEST("adaptive source: bitrate switches keep the speed (muxed HLS variants, a DASH audio ladder)") {
++    SKIP_UNLESS_READY();
++    // HLS: starts on the 640x480 variant; a limit at 4 s takes it to the 160x120 one, whose segments
++    // carry their own audio.
++    {
++        AdaptiveSourceOptions o = options();
++        o.initial_bandwidth = 3000000;
++        o.max_ahead_us = 4000000;
++        AdaptiveSource s(o);
++        std::string err;
++        REQUIRE(s.open(url("hm.m3u8"), &err));
++        REQUIRE(s.set_speed(1.5, &err));
++        StreamFormat f;
++        REQUIRE(s.select(0, 1, starfish_pcm(), &f, &err));
++        REQUIRE(f.audio && f.audio->codec == CodecId::PcmS16);
++        CHECK_EQ(s.presentation().renditions[static_cast<size_t>(s.video_rendition())].height, 480);
++        Packet p;
++        std::vector<Packet> audio;
++        size_t video = 0;
++        while (s.read(&p, &err) == MediaSource::Read::Packet) {
++            if (p.type == TrackType::Video) ++video;
++            if (p.type != TrackType::Audio) continue;
++            if (audio.empty() || (audio.back().pts_us < 4000000 && p.pts_us >= 4000000)) s.set_bandwidth_limit(300000);
++            audio.push_back(std::move(p));
++        }
++        CHECK_EQ(video, size_t{500});
++        CHECK(s.switches() >= 1);
++        CHECK_EQ(s.presentation().renditions[static_cast<size_t>(s.video_rendition())].height, 120);
++        const Sped a = sped(audio, f.audio->sample_rate, 1.5);
++        CHECK(a.stretched);
++        CHECK(std::abs(a.seconds - 20.0 / 1.5) < 0.3);
++        std::printf("  hm.m3u8: %.3f s of sound for 20 s at 1.5x, %d switches\n", a.seconds, s.switches());
++    }
++    // DASH: the audio lane goes up its ladder on the fast link.
++    {
++        AdaptiveSourceOptions o = options();
++        o.max_ahead_us = 4000000;
++        AdaptiveSource probe(o);
++        std::string err;
++        REQUIRE(probe.open(url("la.mpd"), &err));
++        int64_t video_bw = 0, audio_lo = INT64_MAX, audio_hi = 0;
++        for (const Rendition &r : probe.presentation().renditions) {
++            if (r.type == TrackType::Video) video_bw = r.bandwidth;
++            if (r.type == TrackType::Audio) audio_lo = std::min(audio_lo, r.bandwidth), audio_hi = std::max(audio_hi, r.bandwidth);
++        }
++        o.initial_bandwidth = video_bw + (audio_lo + audio_hi) / 2;  // starts on the low rung
++        AdaptiveSource s(o);
++        REQUIRE(s.open(url("la.mpd"), &err));
++        REQUIRE(s.set_speed(2.0, &err));
++        StreamFormat f;
++        REQUIRE(s.select(0, 1, starfish_pcm(), &f, &err));
++        REQUIRE(f.audio && f.audio->codec == CodecId::PcmS16);
++        const Drained d = drain(s);
++        CHECK_EQ(d.video.size(), size_t{500});
++        CHECK(s.audio_switches() >= 1);
++        const Sped a = sped(d.audio, f.audio->sample_rate, 2.0);
++        CHECK(a.stretched);
++        CHECK(std::abs(a.seconds - 10.0) < 0.3);
++    }
++}
++
++TEST("adaptive source: a live presentation stays at 1x; speeds out of range are refused") {
++    SKIP_UNLESS_READY();
++    const std::string d = env("WNK_TEST_FILES_DIR");
++    write_file(d + "/lsp.m3u8", "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n"
++                                "#EXTINF:2.0,\nts_000.ts\n#EXTINF:2.0,\nts_001.ts\n#EXTINF:2.0,\nts_002.ts\n");
++    AdaptiveSource live(options());
++    std::string err;
++    REQUIRE(live.open(url("lsp.m3u8"), &err));
++    CHECK(!live.set_speed(2.0, &err));
++    CHECK(err.find("live") != std::string::npos);
++    CHECK(live.set_speed(1.0, &err));
++    AdaptiveSource vod(options());
++    REQUIRE(vod.open(url("ts.m3u8"), &err));
++    CHECK(!vod.set_speed(8.0, &err));
++    CHECK(vod.set_speed(0.5, &err));
++}
+\ No newline at end of file
+-- 
+2.43.0
+

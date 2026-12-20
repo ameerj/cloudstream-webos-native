@@ -51,14 +51,18 @@ add_library(csweb_core STATIC
         src/core/log_bundle.cpp
         src/core/share_server.cpp
         src/core/http_url.cpp
+        src/core/image_size_url.cpp
         src/core/sha256.cpp
         src/core/stall_sampler.cpp
         src/core/zip_check.cpp
         src/library/home_pages.cpp
         src/library/library.cpp
         src/library/library_store.cpp
+        src/player/expected_runtime.cpp
+        src/player/link_choice.cpp
         src/player/scrub.cpp
         src/player/video_fit.cpp
+        src/player/source_duration_matcher.cpp
         src/plugins/load_hints.cpp
         src/plugins/settings_support.cpp
         src/plugins/dialog_image.cpp
@@ -81,6 +85,9 @@ add_library(csweb_core STATIC
         src/search/cast_photos.cpp
         src/search/title_details.cpp
         src/search/title_lookup.cpp
+        src/search/card_year_cache.cpp
+        src/search/card_year_lookup.cpp
+        src/search/card_years.cpp
         src/search/suggestions.cpp
         src/search/tmdb.cpp
         src/net/proxy_pool.cpp
@@ -150,7 +157,11 @@ endif ()
 
 # ---- tests (host) -----------------------------------------------------------------------------------
 if (WNK_BUILD_TESTS)
-    foreach (t sha256 zip_check repository runtime_types plugin_store runtime_client link_search episode_groups redact deep_link library home_pages dir_snapshot preferences provider_test profiles html_text log_bundle share_server http_url scrub video_fit suggestions cast_photos title_details settings_support load_hints dialog_image torrent proxy_pool proxy_rules core_dumps app_update runtime_install)
+    foreach (t sha256 zip_check repository runtime_types plugin_store runtime_client link_search episode_groups
+             redact deep_link library home_pages dir_snapshot preferences provider_test profiles html_text
+             log_bundle share_server http_url scrub video_fit suggestions cast_photos title_details settings_support
+             load_hints dialog_image torrent proxy_pool proxy_rules core_dumps app_update runtime_install
+             card_year_lookup card_year_cache source_duration_matcher expected_runtime link_choice image_size_url)
         add_executable(csweb_test_${t} tests/test_${t}.cpp)
         target_include_directories(csweb_test_${t} PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
         target_compile_definitions(csweb_test_${t} PRIVATE CSWEB_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
@@ -176,8 +187,12 @@ if (NOT TARGET wnk_media_ffmpeg)
 endif ()
 add_library(csweb_player STATIC
         src/player/link_priority.cpp
+        src/player/link_probe.cpp
         src/player/media_factory.cpp
         src/player/merged_source.cpp
+        src/player/panel_page.cpp
+        src/player/probed_source.cpp
+        src/player/quality_choice.cpp
         src/player/sniffing_source.cpp
         src/player/subtitle_file.cpp)
 target_link_libraries(csweb_player PUBLIC csweb_core wnk_media wnk_media_ffmpeg wnk_media_ndl wnk_media_starfish)
@@ -210,10 +225,12 @@ add_executable(csweb-tv
         src/ui/widgets/glass.cpp
         src/ui/widgets/glass_dialog.cpp
         src/ui/widgets/page_keys.cpp
+        src/ui/widgets/subtitle_appearance.cpp
         src/ui/widgets/icons.cpp
         src/ui/widgets/link_row.cpp
         src/ui/widgets/pill_button.cpp
         src/ui/widgets/pin_pad.cpp
+        src/ui/widgets/player_panel.cpp
         src/ui/widgets/poster_card.cpp
         src/ui/widgets/skeleton.cpp
         src/ui/widgets/profile_avatar.cpp
@@ -221,6 +238,7 @@ add_executable(csweb-tv
         src/ui/widgets/seek_bar.cpp
         src/ui/widgets/sheet_row.cpp
         src/ui/widgets/side_menu.cpp
+        src/ui/widgets/sized_image_source.cpp
         src/ui/widgets/type_chips.cpp
         src/ui/widgets/watch_progress.cpp)
 target_link_libraries(csweb-tv PRIVATE csweb_core csweb_player wnk_app wnk_media_ui)
@@ -399,13 +417,19 @@ if (WNK_BUILD_TESTS)
     # Host tool: a stream URL through the player's source (tools/media_probe.cpp).
     add_executable(csweb-media-probe tools/media_probe.cpp)
     target_link_libraries(csweb-media-probe PRIVATE csweb_player)
-    add_executable(csweb_test_glass tests/test_glass.cpp src/ui/widgets/glass.cpp src/ui/theme/theme.cpp)
+    add_executable(csweb_test_glass tests/test_glass.cpp src/ui/widgets/glass.cpp src/ui/theme/theme.cpp src/core/image_size_url.cpp)
     target_include_directories(csweb_test_glass PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit" "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(csweb_test_glass PRIVATE wnk_app)
     add_test(NAME csweb.glass COMMAND csweb_test_glass)
 
+    add_executable(csweb_test_sized_image_source tests/test_sized_image_source.cpp src/ui/widgets/sized_image_source.cpp
+                   src/core/image_size_url.cpp)
+    target_include_directories(csweb_test_sized_image_source PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(csweb_test_sized_image_source PRIVATE wnk_app)
+    add_test(NAME csweb.sized_image_source COMMAND csweb_test_sized_image_source)
+
     add_executable(csweb_test_pill_button tests/test_pill_button.cpp src/ui/widgets/pill_button.cpp src/ui/widgets/glass.cpp
-                   src/ui/widgets/icons.cpp src/ui/theme/theme.cpp)
+                   src/ui/widgets/icons.cpp src/ui/theme/theme.cpp src/core/image_size_url.cpp)
     target_include_directories(csweb_test_pill_button PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit" "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(csweb_test_pill_button PRIVATE wnk_app)
     target_compile_definitions(csweb_test_pill_button PRIVATE CSWEB_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
@@ -418,7 +442,7 @@ if (WNK_BUILD_TESTS)
             CSWEB_APP_FONT="${_csweb_fonts}/AtkinsonHyperlegible-Regular.ttf")
     target_link_libraries(csweb_test_fallback_fonts PRIVATE wnk_render)
     add_test(NAME csweb.fallback_fonts COMMAND csweb_test_fallback_fonts)
-    foreach (t link_priority merged_source sniffing_source subtitle_file)
+    foreach (t link_priority link_probe merged_source probed_source sniffing_source subtitle_file quality_choice panel_page)
         add_executable(csweb_test_${t} tests/test_${t}.cpp)
         target_include_directories(csweb_test_${t} PRIVATE "${PROJECT_SOURCE_DIR}/tests/unit")
         target_link_libraries(csweb_test_${t} PRIVATE csweb_player)

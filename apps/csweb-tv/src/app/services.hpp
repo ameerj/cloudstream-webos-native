@@ -11,6 +11,7 @@
 #include "plugins/plugin_manager.hpp"
 #include "profiles/profiles.hpp"
 #include "runtime/runtime_client.hpp"
+#include "search/card_years.hpp"
 #include "settings/settings_store.hpp"
 #include "net/proxy_pool.hpp"
 #include "torrent/torrent_service.hpp"
@@ -18,6 +19,11 @@
 #include "wnk/app/app.hpp"
 #include "wnk/media/device_caps.hpp"
 #include "wnk/net/http.hpp"
+
+namespace csweb::player {
+class LinkProber;
+class ExpectedRuntimeLookup;
+}
 
 namespace csweb::app {
 
@@ -28,6 +34,9 @@ struct Services {
     runtime::RuntimeClient *runtime = nullptr;
     torrent::TorrentService *torrent = nullptr;
     net::ProxyPool *proxy = nullptr;  // the proxy for chosen providers' videos (Settings → Network)  // torrent and magnet links (a bundled TorrServer)
+    player::LinkProber *prober = nullptr;  // finds each link's length before it plays (player/link_probe)
+    // How long an episode or movie should be, from TMDB (player/expected_runtime); null without a network stack.
+    player::ExpectedRuntimeLookup *expected_runtime = nullptr;
     plugins::PluginManager *plugins = nullptr;
     plugins::PluginDataStore *plugin_data = nullptr;
     settings::SettingsStore *settings = nullptr;
@@ -36,6 +45,7 @@ struct Services {
     core::Signal home_pages_loaded;  // the kept Home pages have been read (soon after start)
     Router *router = nullptr;
     wnk::net::HttpClient *http = nullptr;     // null without a network stack
+    search::CardYears *card_years = nullptr;  // release years for poster cards whose plugin gave none
     // The player's own transport: it keeps the cookies streaming servers set (Set-Cookie on a
     // playlist, checked on segments), as CloudStream's player (Cronet) does. Null: the app's.
     std::shared_ptr<wnk::net::HttpTransport> player_http;

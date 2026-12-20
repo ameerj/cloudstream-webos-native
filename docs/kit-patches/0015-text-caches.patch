@@ -1,0 +1,304 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 06:15:25 -0500
+Subject: [PATCH] Render: glyph lookups and kerning are remembered, in tables
+ that do not divide
+
+draw_text() and measure_text() asked stb_truetype, for every character in every frame, for the
+glyph (a cmap search, then each fallback font's) and the kerning against the one before (scans of
+the font's GPOS coverage tables), and looked the glyph's atlas entry up in an unordered_map, which
+divides for each lookup (a library call in the ARMv7 builds: no hardware divide). The glyph and its
+advance (fallback included) are now remembered per font and code point, the kerning per pair, both
+at a pixel size of 1 (they scale with the size), and the three tables are open-addressed with a
+power-of-two size. The glyph table is emptied when the fallback chain changes, so a character
+missing before is looked for again.
+
+LG B6 (CSWeb TV, armv7 build): stb_truetype was ~11% of the main thread's samples while Home
+scrolled and ~25% while the player listed links; scrolling Home (Down 8, Right 6, Down 4, Up 14)
+took 10.3 s of main-thread CPU, was 11.9 s; an idle Home 1.17 s per 10 s, was 1.31 s.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ .../include/wnk/render/gles2_renderer.hpp     | 85 ++++++++++++++++---
+ render/gles2/src/gles2_renderer.cpp           | 40 ++++++---
+ tests/integration/test_renderer_gl.cpp        | 35 ++++++++
+ 3 files changed, 133 insertions(+), 27 deletions(-)
+
+diff --git a/render/gles2/include/wnk/render/gles2_renderer.hpp b/render/gles2/include/wnk/render/gles2_renderer.hpp
+index be18a93..adba2ad 100644
+--- a/render/gles2/include/wnk/render/gles2_renderer.hpp
++++ b/render/gles2/include/wnk/render/gles2_renderer.hpp
+@@ -62,8 +62,14 @@ class Gles2Renderer final : public Renderer {
+     // stays in the app's font, a Han character beside it comes from the first fallback that has it).
+     // Kerning applies only between neighbours from the same font. The layout of text already
+     // measured does not change by itself: invalidate the Ui after changing the chain.
+-    void set_fallback_fonts(std::vector<FontId> fonts) { fallbacks_ = std::move(fonts); }
+-    void add_fallback_font(FontId font) { fallbacks_.push_back(font); }
++    void set_fallback_fonts(std::vector<FontId> fonts) {
++        fallbacks_ = std::move(fonts);
++        resolved_.clear();
++    }
++    void add_fallback_font(FontId font) {
++        fallbacks_.push_back(font);
++        resolved_.clear();
++    }
+     const std::vector<FontId> &fallback_fonts() const { return fallbacks_; }
+     // Characters measured or drawn since the last call that no font had (each reported once).
+     std::vector<char32_t> take_missing_codepoints();
+@@ -88,20 +94,62 @@ class Gles2Renderer final : public Renderer {
+     };
+     enum Mode { kShape = 0, kImage = 1, kGlyph = 2 };
+ 
+-    struct GlyphKey {
+-        FontId font;
+-        int glyph;
+-        int pixel_size;
+-        bool operator==(const GlyphKey &o) const {
+-            return font == o.font && glyph == o.glyph && pixel_size == o.pixel_size;
++    // 64-bit keys to values, open addressing in a power-of-two table. The text caches are looked up
++    // for every character drawn or measured in every frame, and std::unordered_map divides for each
++    // lookup (no hardware divide in the ARMv7 builds: a library call). Unbounded; clear() empties it.
++    template <typename V>
++    class FlatCache {
++     public:
++        V *find(uint64_t key) {
++            if (slots_.empty()) return nullptr;
++            for (size_t i = index(key);; i = (i + 1) & mask_) {
++                Slot &s = slots_[i];
++                if (!s.used) return nullptr;
++                if (s.key == key) return &s.value;
++            }
+         }
+-    };
+-    struct GlyphKeyHash {
+-        size_t operator()(const GlyphKey &k) const {
+-            return (static_cast<size_t>(k.font) * 73856093u) ^ (static_cast<size_t>(k.glyph) * 19349663u) ^
+-                   (static_cast<size_t>(k.pixel_size) * 83492791u);
++        V &insert(uint64_t key, const V &value) {  // a key not in the table
++            if ((count_ + 1) * 4 > slots_.size() * 3) grow();
++            size_t i = index(key);
++            while (slots_[i].used) i = (i + 1) & mask_;
++            slots_[i] = Slot{key, value, true};
++            ++count_;
++            return slots_[i].value;
++        }
++        void clear() {
++            slots_.clear();
++            mask_ = count_ = 0;
++        }
++        size_t size() const { return count_; }
++
++     private:
++        struct Slot {
++            uint64_t key = 0;
++            V value{};
++            bool used = false;
++        };
++        size_t index(uint64_t k) const {
++            k ^= k >> 33;
++            k *= 0xff51afd7ed558ccdull;
++            k ^= k >> 33;
++            return static_cast<size_t>(k) & mask_;
++        }
++        void grow() {
++            std::vector<Slot> old = std::move(slots_);
++            slots_.assign(old.empty() ? 256 : old.size() * 2, Slot{});
++            mask_ = slots_.size() - 1;
++            count_ = 0;
++            for (const Slot &s : old) {
++                if (s.used) insert(s.key, s.value);
++            }
+         }
++        std::vector<Slot> slots_;
++        size_t mask_ = 0, count_ = 0;
+     };
++    static uint64_t glyph_key(FontId font, int glyph, int pixel_size) {
++        return (static_cast<uint64_t>(font) << 32) | (static_cast<uint64_t>(glyph & 0xFFFF) << 16) |
++               static_cast<uint64_t>(pixel_size & 0xFFFF);
++    }
+     struct GlyphEntry {
+         float u0, v0, u1, v1;
+         int width, height, x_offset, y_offset;
+@@ -127,8 +175,15 @@ class Gles2Renderer final : public Renderer {
+         FontId font;
+         const FontFace *face;
+         int glyph;
++        float advance;  // at a pixel size of 1
+     };
++    // The glyph for a character (from a fallback font if need be), remembered per font: stb_truetype
++    // searches the font's tables on every call, for every character drawn or measured in every frame.
+     Resolved resolve(FontId font, const FontFace &face, char32_t cp) const;
++    Resolved find_glyph(FontId font, const FontFace &face, char32_t cp) const;
++    // Kerning between two glyphs of one font at a pixel size of 1 (it scales with the size), remembered
++    // per pair: stb_truetype scans the GPOS coverage tables for each.
++    float kerning(const Resolved &left, const Resolved &right) const;
+ 
+     CanvasMapping mapping_;
+     Size logical_{1920, 1080};
+@@ -147,7 +202,7 @@ class Gles2Renderer final : public Renderer {
+ 
+     static constexpr int kAtlasSize = 1024;
+     ShelfPacker packer_{kAtlasSize, kAtlasSize, 1};
+-    std::unordered_map<GlyphKey, GlyphEntry, GlyphKeyHash> glyphs_;
++    FlatCache<GlyphEntry> glyphs_;  // glyph_key()
+ 
+     RenderStats frame_stats_;
+     RenderStats last_stats_;
+@@ -156,6 +211,8 @@ class Gles2Renderer final : public Renderer {
+     std::vector<FontId> fallbacks_;
+     mutable std::vector<char32_t> missing_;    // not yet taken
+     mutable std::set<char32_t> reported_;     // ever reported
++    mutable FlatCache<Resolved> resolved_;  // (font, code point); cleared when the fallbacks change
++    mutable FlatCache<float> kerning_;      // (font, left glyph, right glyph)
+     uint64_t uploads_ = 0;  // texture creations, deletions and glyph uploads, ever
+     bool highp_ = false;
+ };
+diff --git a/render/gles2/src/gles2_renderer.cpp b/render/gles2/src/gles2_renderer.cpp
+index 7eddc68..584b6bd 100644
+--- a/render/gles2/src/gles2_renderer.cpp
++++ b/render/gles2/src/gles2_renderer.cpp
+@@ -395,9 +395,8 @@ void Gles2Renderer::reset_atlas() {
+ }
+ 
+ const Gles2Renderer::GlyphEntry *Gles2Renderer::glyph(FontId font, int glyph_index, int pixel_size) {
+-    const GlyphKey key{font, glyph_index, pixel_size};
+-    auto it = glyphs_.find(key);
+-    if (it != glyphs_.end()) return &it->second;
++    const uint64_t key = glyph_key(font, glyph_index, pixel_size);
++    if (const GlyphEntry *hit = glyphs_.find(key)) return hit;
+     auto f = fonts_.find(font);
+     if (f == fonts_.end()) return nullptr;
+     GlyphBitmap bmp = f->second->rasterize(glyph_index, static_cast<float>(pixel_size));
+@@ -421,12 +420,27 @@ const Gles2Renderer::GlyphEntry *Gles2Renderer::glyph(FontId font, int glyph_ind
+         e.u1 = (slot.x + bmp.width) * inv;
+         e.v1 = (slot.y + bmp.height) * inv;
+     }
+-    return &glyphs_.emplace(key, e).first->second;
++    return &glyphs_.insert(key, e);
+ }
+ 
+ Gles2Renderer::Resolved Gles2Renderer::resolve(FontId font, const FontFace &face, char32_t cp) const {
++    const uint64_t key = (static_cast<uint64_t>(font) << 32) | static_cast<uint32_t>(cp);
++    if (const Resolved *hit = resolved_.find(key)) return *hit;
++    Resolved r = find_glyph(font, face, cp);
++    r.advance = r.face->advance(r.glyph, 1.0f);
++    return resolved_.insert(key, r);
++}
++
++float Gles2Renderer::kerning(const Resolved &left, const Resolved &right) const {
++    const uint64_t key = (static_cast<uint64_t>(right.font) << 32) | (static_cast<uint64_t>(left.glyph & 0xFFFF) << 16) |
++                         static_cast<uint64_t>(right.glyph & 0xFFFF);
++    if (const float *hit = kerning_.find(key)) return *hit;
++    return kerning_.insert(key, right.face->kerning(left.glyph, right.glyph, 1.0f));
++}
++
++Gles2Renderer::Resolved Gles2Renderer::find_glyph(FontId font, const FontFace &face, char32_t cp) const {
+     const int g = face.glyph_index(cp);
+-    if (g != 0 || cp < 0x20 || cp == 0xFFFD) return {font, &face, g};
++    if (g != 0 || cp < 0x20 || cp == 0xFFFD) return {font, &face, g, 0};
+     // Joiners and selectors are invisible: not worth a fallback search.
+     const bool invisible = (cp >= 0x200B && cp <= 0x200F) || (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0x2060 || cp == 0xFEFF;
+     if (!invisible) {
+@@ -434,11 +448,11 @@ Gles2Renderer::Resolved Gles2Renderer::resolve(FontId font, const FontFace &face
+             if (fb == font) continue;
+             auto it = fonts_.find(fb);
+             if (it == fonts_.end()) continue;
+-            if (const int h = it->second->glyph_index(cp); h != 0) return {fb, it->second.get(), h};
++            if (const int h = it->second->glyph_index(cp); h != 0) return {fb, it->second.get(), h, 0};
+         }
+         if (reported_.insert(cp).second) missing_.push_back(cp);
+     }
+-    return {font, &face, 0};
++    return {font, &face, 0, 0};
+ }
+ 
+ std::vector<char32_t> Gles2Renderer::take_missing_codepoints() { return std::exchange(missing_, {}); }
+@@ -452,17 +466,17 @@ float Gles2Renderer::draw_text(const TextStyle &style, Point baseline, std::stri
+     const Point origin = mapping_.to_pixels({baseline.x + translate_.x, baseline.y + translate_.y});
+     const float base_y = std::round(origin.y);
+     float pen = origin.x;
+-    Resolved prev{kNoFont, nullptr, 0};
++    Resolved prev{kNoFont, nullptr, 0, 0};
+     for (char32_t cp : decode_utf8(utf8)) {
+         const Resolved r = resolve(style.font, face, cp);
+-        if (prev.glyph != 0 && prev.font == r.font) pen += r.face->kerning(prev.glyph, r.glyph, px);
++        if (prev.glyph != 0 && prev.font == r.font) pen += kerning(prev, r) * px;
+         const GlyphEntry *e = glyph(r.font, r.glyph, px_size);
+         if (e != nullptr && e->width > 0) {
+             const Rect dst{std::round(pen) + e->x_offset, base_y + e->y_offset, static_cast<float>(e->width),
+                            static_cast<float>(e->height)};
+             quad(dst, e->u0, e->v0, e->u1, e->v1, style.color, 0, 0, kGlyph, atlas_);
+         }
+-        pen += r.face->advance(r.glyph, px);
++        pen += r.advance * px;
+         prev = r;
+     }
+     return (pen - origin.x) / mapping_.scale;
+@@ -474,11 +488,11 @@ float Gles2Renderer::measure_text(const TextStyle &style, std::string_view utf8)
+     const auto px = static_cast<float>(std::max(1, static_cast<int>(std::lround(style.size * mapping_.scale))));
+     const FontFace &face = *f->second;
+     float width = 0;
+-    Resolved prev{kNoFont, nullptr, 0};
++    Resolved prev{kNoFont, nullptr, 0, 0};
+     for (char32_t cp : decode_utf8(utf8)) {
+         const Resolved r = resolve(style.font, face, cp);
+-        if (prev.glyph != 0 && prev.font == r.font) width += r.face->kerning(prev.glyph, r.glyph, px);
+-        width += r.face->advance(r.glyph, px);
++        if (prev.glyph != 0 && prev.font == r.font) width += kerning(prev, r) * px;
++        width += r.advance * px;
+         prev = r;
+     }
+     return width / mapping_.scale;
+diff --git a/tests/integration/test_renderer_gl.cpp b/tests/integration/test_renderer_gl.cpp
+index 9e598c3..4eb79ee 100644
+--- a/tests/integration/test_renderer_gl.cpp
++++ b/tests/integration/test_renderer_gl.cpp
+@@ -12,6 +12,8 @@
+ #include <GLES2/gl2.h>
+ #include <SDL.h>
+ 
++#include <algorithm>
++#include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <memory>
+@@ -322,6 +324,39 @@ TEST("frame fingerprint: equal for identical frames, different for any visible c
+     r.destroy_texture(t2);
+ }
+ 
++TEST("text measured again (glyph and kerning caches) is what the font measures") {
++    SKIP_WITHOUT_GL();
++    auto &r = *env().r;
++    const std::string path = kFontDir + "/AtkinsonHyperlegible-Regular.ttf";
++    const FontId f = r.load_font_file(path);
++    REQUIRE(f != kNoFont);
++    auto face = wnk::render::FontFace::from_file(path);
++    REQUIRE(face != nullptr);
++    const TextStyle s{f, 30, kWhite};
++    const std::string text = "AVATAR Wave To.";  // kerned pairs
++    const float first = r.measure_text(s, text);
++    CHECK_EQ(r.measure_text(s, text), first);
++    const float px = static_cast<float>(std::max(1, static_cast<int>(std::lround(30 * r.mapping().scale))));
++    CHECK(std::abs(first * r.mapping().scale - face->measure(text, px)) < 0.01f);
++    frame();
++    r.clear(kBlack);
++    CHECK(std::abs(r.draw_text(s, {0, 40}, text) - first) < 0.01f);
++    r.end_frame();
++    // A character remembered as missing is looked up again once a fallback font that has it is added.
++    const std::string dejavu = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
++    if (!wnk::render::FontFace::from_file(dejavu)) {
++        std::printf("  SKIP fallback part (no DejaVu Sans on this host)\n");
++        return;
++    }
++    r.set_fallback_fonts({});
++    const float without = r.measure_text(s, "a\xD7\x90");  // aא
++    r.take_missing_codepoints();
++    r.add_fallback_font(r.load_font_file(dejavu));
++    CHECK(r.measure_text(s, "a\xD7\x90") != without);
++    CHECK(r.take_missing_codepoints().empty());
++    r.set_fallback_fonts({});
++}
++
+ TEST("fallback fonts: a character the font lacks comes from the chain, else it is reported once") {
+     SKIP_WITHOUT_GL();
+     std::string cjk;

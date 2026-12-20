@@ -206,8 +206,22 @@ void DetailsScreen::update(Ui &ui, float dt) {
     Screen::update(ui, dt);
     if (art_wait_ > 0 && (art_wait_ -= dt) <= 0) show_art();
     if (focus_play_) {
-        PillButton *b = resume_->visible() ? resume_ : play_;
-        if (!b->visible() || (!b->frame().empty() && ui.focus(b))) focus_play_ = false;
+        bool restored = back_episode_ >= 0 && episodes_->visible() && episodes_->focus_index(ui, static_cast<size_t>(back_episode_));
+        if (!back_link_.empty()) {
+            const auto it = std::find_if(links_.begin(), links_.end(), [this](const auto &l) { return l.url == back_link_; });
+            if (it != links_.end()) {
+                const size_t i = static_cast<size_t>(it - links_.begin());
+                restored = ui.focus(links_list_->children()[i / 2]->children()[i % 2].get());
+            }
+        }
+        if (!restored) {
+            PillButton *b = resume_->visible() ? resume_ : play_;
+            restored = !b->visible() || (!b->frame().empty() && ui.focus(b));
+        }
+        if (restored) {
+            focus_play_ = false;
+            ui.snap_focus_ring();
+        }
     }
     if (focused_episode_ >= 0 && !ui.has_focus_within(episodes_)) {
         focused_episode_ = -1;
@@ -253,7 +267,8 @@ void DetailsScreen::on_show(Ui &ui) {
     Screen::on_show(ui);
     if (ui.is_focused(back_)) ui.focus(bookmark_);  // the first control on the page, but not the one to start on
     // What was watched may have turned Resume into Play, or the other way round.
-    focus_play_ = std::exchange(from_play_, false);
+    // Replacing the player for the next episode can show and immediately cover us again.
+    if (std::exchange(from_play_, false)) focus_play_ = true;
     if (!loaded_ && request_ == 0) load(ui);
     // Back from the player: the links may be too old.
     else if (loaded_ && links_box_->visible() && (!search_ || (search_->done() && library::now_ms() - search_->started_ms() > kLinksMs)))
@@ -343,6 +358,8 @@ std::string DetailsScreen::group_label(const runtime::EpisodeGroup &g) const {
 
 void DetailsScreen::show_facts(Ui &ui) {
     const runtime::Details &d = details_;
+    // A later TMDB answer can supply a year the plugin omitted.
+    if (s_.card_years) s_.card_years->remember(provider_, item_.url, d.year);
     if (present(d.name)) title_->set_text(d.name);
     // A name of two lines: smaller, and less of the plot, so it stays clear of Back.
     title_->set_font_size(kTitleSize);
@@ -358,7 +375,7 @@ void DetailsScreen::show_facts(Ui &ui) {
     add(d.type == "TvSeries" ? "Series" : d.type == "AnimeMovie" ? "Anime movie" : d.type);
     if (d.year > 0) add(std::to_string(d.year));
     if (d.duration > 0) add(std::to_string(d.duration) + " min");
-    if (present(d.score)) add("★ " + d.score);
+    add(runtime::score_label(d.score));
     add(d.content_rating);
     add(d.show_status);
     if (d.coming_soon) add("Coming soon");
@@ -424,13 +441,14 @@ void DetailsScreen::show(Ui &ui) {
     more_->set_visible(!d.recommendations.empty());
     more_->set_items(d.recommendations.size(), [this](Ui &, size_t i) {
         const auto &it = details_.recommendations[i];
-        return std::make_unique<PosterCard>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string());
+        auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+        card->look_up_year(s_.card_years, provider_, it.url);
+        return card;
     });
     refresh_library();
     if (resume_on_load_) {
         resume_on_load_ = false;
         if (resume_->visible()) {
-            from_play_ = true;
             play_resume(ui);
             return;
         }
@@ -676,7 +694,7 @@ void DetailsScreen::fill_episodes() {
         auto add = [&meta](const std::string &s) { meta += (meta.empty() ? "" : " · ") + s; };
         if (seen >= 0.95f) add("Watched");
         if (ep.run_time > 0) add(std::to_string(ep.run_time) + " min");
-        if (present(ep.score)) add("★ " + ep.score);
+        if (const auto score = runtime::score_label(ep.score); !score.empty()) add(score);
         if (!ep.dub.empty()) add(ep.dub);
         const std::string fallback = !details_.background_url.empty() ? details_.background_url : details_.poster_url;
         auto card = std::make_unique<PosterCard>(title, ep.poster_url.empty() ? fallback : ep.poster_url, meta, kStillH / kStillW);
@@ -709,10 +727,13 @@ void DetailsScreen::play(Ui &ui, const runtime::Episode *ep, int link) {
         t.data = ep->data;
         t.season = ep->season;
         t.episode = ep->episode;
+        t.runtime_min = ep->run_time;
         t.subtitle = (ep->season > 0 ? "S" + std::to_string(ep->season) + " · " : std::string()) + "E" +
                      std::to_string(ep->episode) + (present(ep->name) ? " " + ep->name : std::string());
     } else {
         t.data = details_.data_url;
+        t.movie = !live();
+        t.runtime_min = live() ? 0 : details_.duration;
         // One that ended with nothing is not worth handing on: the player tries again.
         if (search_ && !(search_->done() && links_.empty()) && library::now_ms() - search_->started_ms() <= kLinksMs) {
             t.search = search_;
@@ -724,7 +745,9 @@ void DetailsScreen::play(Ui &ui, const runtime::Episode *ep, int link) {
         ui.toast("Nothing to play for this item.");
         return;
     }
-    from_play_ = from_play_ || ui.is_focused(play_) || ui.is_focused(resume_);
+    from_play_ = true;
+    back_episode_ = ui.has_focus_within(episodes_) ? static_cast<int>(episodes_->focused_index()) : -1;
+    back_link_ = link >= 0 ? links_[static_cast<size_t>(link)].url : std::string();
     s_.router->open_sources(ui, t);
 }
 
@@ -742,7 +765,7 @@ library::Show DetailsScreen::show_info() const {
 library::EpisodeRef DetailsScreen::episode_ref(const runtime::Episode &ep) {
     std::string name = (ep.season > 0 ? "S" + std::to_string(ep.season) + " · " : std::string()) + "E" +
                        std::to_string(ep.episode) + (present(ep.name) ? " " + ep.name : std::string());
-    return {ep.data, name, ep.season, ep.episode};
+    return {ep.data, name, ep.season, ep.episode, ep.run_time};
 }
 
 void DetailsScreen::refresh_library() {

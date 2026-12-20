@@ -1,0 +1,1261 @@
+From 6e92a6ba29790151d3e742debf7811cc5b204ec0 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 02:32:59 -0500
+Subject: [PATCH] Media: choose the video rendition of an adaptive source while
+ it plays
+
+MediaSource::video_renditions(position) lists what an adaptive source can
+switch between (width, height, bandwidth, codec, frame rate, and which one
+plays at a position) and set_video_rendition(index) pins one, -1 goes back
+to the throughput. AdaptiveSource lists its bitrate ladder; a pin ends the
+current rendition's reader after the segment the demuxer is in
+(stop_after_reading), so the chosen one takes over at that boundary within a
+segment or two instead of after the 12 s read ahead, replaces a bitrate
+switch already decided, holds through seeks and makes select() start on it.
+
+PlaybackController::set_video_rendition(index) leaves the switch to the
+source while playback goes on, and reloads the decoder at the position only
+for a picture it cannot follow: any other size without adaptive_resolution,
+or one larger than MediaBackend::adaptive_limit() (Starfish: the
+maxWidth/maxHeight its Load declared; H.264 that fits FHD is loaded with a
+1920x1080 envelope). A rendition the speed in force would feed past 60 fps
+is refused. PlaybackSnapshot::video_renditions and video_rendition_pinned
+show the choice; every open() starts on automatic. do_audio and do_speed
+share the reload steps with it (stop_for_reselect, restart_at).
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ docs/AGENT-APP-GUIDE.md                      |   5 +-
+ media/include/wnk/media/adaptive_source.hpp  |  12 +
+ media/include/wnk/media/auto_backend.hpp     |   1 +
+ media/include/wnk/media/controller.hpp       |  17 ++
+ media/include/wnk/media/media.hpp            |  27 +++
+ media/include/wnk/media/starfish_backend.hpp |   6 +
+ media/src/adaptive_source.cpp                | 168 +++++++++++++-
+ media/src/controller.cpp                     | 219 +++++++++++++------
+ media/src/starfish_backend.cpp               |  35 ++-
+ tests/integration/test_adaptive_source.cpp   | 136 ++++++++++++
+ tests/unit/test_media.cpp                    | 133 +++++++++++
+ tests/unit/test_starfish.cpp                 |  24 ++
+ 12 files changed, 700 insertions(+), 83 deletions(-)
+
+diff --git a/docs/AGENT-APP-GUIDE.md b/docs/AGENT-APP-GUIDE.md
+index 8b9d9b6..62a4e37 100644
+--- a/docs/AGENT-APP-GUIDE.md
++++ b/docs/AGENT-APP-GUIDE.md
+@@ -371,6 +371,7 @@ stubbing a lookalike.
+ | Subtitle file next to the video (`.srt`, `.vtt`, `.ass`) | `load_subtitle_file` on a worker, then `controller->add_subtitle_track`. Example D's `{"subs"}`. |
+ | Audio language / track menu | `snapshot().info.tracks` lists them; `set_audio_track(index)` while playing or paused; `snapshot().audio_track` is the one playing. Example D's `open_tracks`. |
+ | Playback speed (0.5x-2x) | `set_speed(s)` while playing or paused; `snapshot().speed` is the one in force. Files and VOD DASH/HLS; refused for live streams and where the fed frame rate would pass 60 fps. Audio is stereo while sped up. Example D's track menu. |
++| Video quality menu (Auto + the renditions) | `snapshot().video_renditions` (DASH/HLS: width, height, bandwidth, codec, frame rate; the one on screen `playing`); `set_video_rendition(i)` while playing or paused pins one from the next segment boundary without stopping, `-1` goes back to automatic; `snapshot().video_rendition_pinned` is the choice in force. A picture larger than the decoder was loaded for reloads it at the position (a short gap). |
+ | Video visible behind the UI | `ui.set_clear_color(wnk::render::kTransparent)` while the player screen is showing. Restore with `std::nullopt` on hide. |
+ | Another app covering this one | `on_lifecycle`: `pause_and_release()` on `Suspended`, resume when `Resuming` returns to `Running`. |
+ | Device model, webOS release, GLES limits | `ctx.device()`, `ctx.capabilities()`. |
+@@ -779,7 +780,9 @@ audio format never changes. `audio_switches()` counts them. In HLS, where each v
+ audio group (one per bitrate tier), the audio follows the video's variant into its group at the video's switch time (audio already
+ downloaded past it is dropped), matched on
+ language, codec and channels (NAME only chooses among several in one group); the copies in the
+-groups are one audio track.
++groups are one audio track. A viewer's choice of video rendition (`set_video_rendition`) ends the
++current rendition after the segment the demuxer is in, not after the read-ahead, and holds until it
++is set back to `-1`.
+ 
+ A static MPD may have several Periods (chapters, inserted clips). Each rendition continues into the
+ matching one of the next Period (same AdaptationSet and Representation ids, else same type, language
+diff --git a/media/include/wnk/media/adaptive_source.hpp b/media/include/wnk/media/adaptive_source.hpp
+index e96a964..e2482e2 100644
+--- a/media/include/wnk/media/adaptive_source.hpp
++++ b/media/include/wnk/media/adaptive_source.hpp
+@@ -29,6 +29,13 @@
+ //             FfmpegSource decodes its audio, separate or muxed into the video's segments, to stereo
+ //             PCM and time-stretches it (pitch kept); the picture is untouched. Bitrate switching
+ //             then leaves out renditions whose frame rate times the speed passes kMaxFedFrameRate.
++//   choice    video_renditions() lists the bitrate ladder (the renditions a switch may go to, whatever
++//             the backend can follow) and marks the one at a position; set_video_rendition() pins one
++//             of them: the reader of the current rendition ends after the segment the demuxer is in
++//             (SegmentReader::stop_after_reading), the pinned one takes over at that boundary exactly
++//             as for a bitrate switch, and throughput no longer moves the video until -1 unpins it.
++//             A rung the backend cannot follow (another picture size without adaptive_resolution) is
++//             taken at the next select() instead (the controller reloads the decoder for it).
+ //
+ //   subtitles text tracks of the manifest are offered as Subtitle tracks after the audio ones: HLS
+ //             WebVTT playlists (cue times placed through X-TIMESTAMP-MAP), DASH text/vtt and
+@@ -151,6 +158,11 @@ class AdaptiveSource : public MediaSource {
+     // Any speed from 0.25 to 4 for VOD; a live presentation stays at 1x (it would run out of, or
+     // fall behind, what the server publishes).
+     bool set_speed(double speed, std::string *why) override;
++    // The video ladder (bandwidth ascending), the rendition whose content is at `position_us` marked
++    // playing. Any thread.
++    std::vector<VideoRendition> video_renditions(int64_t position_us) const override;
++    // Any thread; takes effect at the reader's next segment boundary.
++    bool set_video_rendition(int index, std::string *why) override;
+ 
+     const Presentation &presentation() const;
+     // Rendition indices in use (after select), -1 if none.
+diff --git a/media/include/wnk/media/auto_backend.hpp b/media/include/wnk/media/auto_backend.hpp
+index 0d142df..521fcf1 100644
+--- a/media/include/wnk/media/auto_backend.hpp
++++ b/media/include/wnk/media/auto_backend.hpp
+@@ -41,6 +41,7 @@ class AutoBackend : public MediaBackend {
+     // The preferred backend refused this media before its first picture: the fallback takes it, now
+     // and whenever the same URI is prepared again (PlxNative learns refusals the same way).
+     bool fall_back(const std::string &why) override;
++    bool adaptive_limit(int *width, int *height) const override { return active().adaptive_limit(width, height); }
+     void set_playback_speed(double speed) override {
+         MediaBackend::set_playback_speed(speed);
+         preferred_->set_playback_speed(speed);
+diff --git a/media/include/wnk/media/controller.hpp b/media/include/wnk/media/controller.hpp
+index 4653ae0..e64dac7 100644
+--- a/media/include/wnk/media/controller.hpp
++++ b/media/include/wnk/media/controller.hpp
+@@ -48,6 +48,10 @@
+ // current position, so switching tracks needs no seek. Subtitle files read beside the media join the
+ // same store through add_subtitle_track().
+ //
++// Video rendition (adaptive sources): set_video_rendition() leaves the switch to the source, at its
++// next segment boundary, while playback goes on; only a picture the loaded decoder cannot follow
++// reloads the decoder at the position, as a speed or audio track change does.
++//
+ // Threading: public methods are main-thread calls and never block on the playback thread except
+ // stop()/~PlaybackController, which join it with a deadline. State changes are posted to the
+ // MainDispatcher; snapshot() can be read at any time.
+@@ -89,6 +93,10 @@ struct PlaybackSnapshot {
+     bool buffering = false;               // Playing, held until enough is queued (see above)
+     uint64_t rebuffers = 0;               // times playback stopped to buffer since open
+     double speed = 1.0;                   // playback speed in force (set_speed)
++    // Adaptive sources: the video renditions set_video_rendition() chooses from (bandwidth ascending),
++    // the one on screen marked `playing`; empty for other sources.
++    std::vector<VideoRendition> video_renditions;
++    int video_rendition_pinned = -1;  // index into video_renditions; -1: chosen by throughput
+ };
+ 
+ struct PlaybackOptions {
+@@ -160,6 +168,15 @@ class PlaybackController {
+     // before Ready; a new open() starts at 1x. snapshot().speed says what is in force.
+     void set_speed(double speed);
+ 
++    // Adaptive sources: plays video rendition `index` of snapshot().video_renditions from the next
++    // segment boundary of what the source is reading, playback going on meanwhile, or with -1 lets
++    // the source follow the throughput again. A picture larger than the decoder was loaded for
++    // (MediaBackend::adaptive_limit), or any other size where the backend has no adaptive_resolution,
++    // reloads the decoder at the position instead: a short gap, as for set_speed. Refused, and
++    // logged, where the fed frame rate would pass 60 fps at the speed in force. Ignored before
++    // Ready; a new open() starts on automatic. snapshot().video_rendition_pinned says what is in force.
++    void set_video_rendition(int index);
++
+     // Subtitle track to show (a stream index from MediaInfo, -1 for none).
+     void set_subtitle_track(int track);
+     // Adds a subtitle file read beside the media (load_subtitle_file) as a track of the current
+diff --git a/media/include/wnk/media/media.hpp b/media/include/wnk/media/media.hpp
+index 8cd4dbb..29dc8bc 100644
+--- a/media/include/wnk/media/media.hpp
++++ b/media/include/wnk/media/media.hpp
+@@ -147,6 +147,17 @@ struct StreamFormat {
+     std::optional<AudioFormat> audio;
+ };
+ 
++// A video rendition an adaptive source can switch to while it plays (MediaSource::video_renditions),
++// as its manifest describes it.
++struct VideoRendition {
++    int width = 0, height = 0;  // 0: not stated
++    int64_t bandwidth = 0;      // bits per second, as declared (peak)
++    CodecId codec = CodecId::Unknown;
++    std::string codec_label;  // RFC 6381, e.g. "avc1.640028"
++    double frame_rate = 0;    // 0: not stated
++    bool playing = false;     // the one whose content is at the position asked about
++};
++
+ // One bitmap of a subtitle cue, positioned on the cue's canvas.
+ struct SubtitleBitmap {
+     int x = 0, y = 0, width = 0, height = 0;
+@@ -251,6 +262,18 @@ class MediaSource {
+         if (why != nullptr) *why = speed == 1.0 ? "" : "this source cannot change speed";
+         return speed == 1.0;
+     }
++    // Adaptive sources, after select(): the video renditions it can switch between while it plays
++    // (bandwidth ascending), the one whose content is at `position_us` marked `playing` (kNoTime: the
++    // one being read). Empty where there is one picture. Any thread.
++    virtual std::vector<VideoRendition> video_renditions(int64_t /*position_us*/) const { return {}; }
++    // Plays rendition `index` of video_renditions() from the next segment boundary of what is being
++    // read, as a bitrate switch does and without stopping, or with -1 goes back to choosing by
++    // throughput; the next select() starts on it too. Any thread. False, with *why, when there is no
++    // such rendition.
++    virtual bool set_video_rendition(int index, std::string *why) {
++        if (why != nullptr) *why = index < 0 ? "" : "this source has one video rendition";
++        return index < 0;
++    }
+ };
+ 
+ enum class BackendEvent : uint8_t {
+@@ -297,6 +320,10 @@ class MediaBackend {
+     // Error event): switch to another decoder for it if there is one that takes its tracks. True
+     // means the controller should open the media again; prepare() then keeps the other decoder.
+     virtual bool fall_back(const std::string & /*why*/) { return false; }
++    // With caps().adaptive_resolution: the largest picture the decoder as loaded follows mid-stream
++    // (Starfish declares one in its Load). False when unknown; a picture larger than the one it was
++    // loaded with then gets a reload to be safe.
++    virtual bool adaptive_limit(int * /*width*/, int * /*height*/) const { return false; }
+ 
+     // Playback speed (PlaybackController::set_speed), set before load(). Packets keep content time;
+     // the backend presents them `speed` times faster by dividing every timestamp it hands the decoder
+diff --git a/media/include/wnk/media/starfish_backend.hpp b/media/include/wnk/media/starfish_backend.hpp
+index 9e83217..5813b3b 100644
+--- a/media/include/wnk/media/starfish_backend.hpp
++++ b/media/include/wnk/media/starfish_backend.hpp
+@@ -145,9 +145,14 @@ class StarfishBackend : public MediaBackend {
+     bool pause(bool paused) override;
+     bool splice_settled() const override;
+     void end_of_stream() override;
++    // The maxWidth/maxHeight of the last Load, when it declared adaptiveResolution.
++    bool adaptive_limit(int *width, int *height) const override;
+ 
+     // Pure helpers, exposed for tests.
+     static std::string build_load_payload(const StarfishLoad &l);
++    // The picture a Load lets the pipeline grow to (maxWidth/maxHeight), and whether it declares
++    // adaptiveResolution at all.
++    static bool load_envelope(const StarfishLoad &l, int *max_width, int *max_height);
+     static const char *codec_string(CodecId c);  // "H264", "AC3 PLUS", ... or nullptr
+     static int frame_rate_class(double fps);      // 24, 25, 30, 50, 60 or the rate rounded up
+     static void frame_rate_fraction(double fps, int64_t *num, int64_t *den);  // 24000/1001, 25/1, ...
+@@ -209,6 +214,7 @@ class StarfishBackend : public MediaBackend {
+     bool native_seek_refused_ = false;  // a Seek returned false: splice from then on (mutex_)
+     bool native_seek_pending_ = false;  // flush() asked; the next packet issues it (mutex_)
+     int64_t pcm_lead_us_ = 0;           // this Load's PCM lead (mutex_)
++    int envelope_w_ = 0, envelope_h_ = 0;  // the last Load's adaptive envelope, 0 without one (mutex_)
+     PtsSplice splice_;
+     std::atomic<bool> load_completed_{false};
+     std::atomic<bool> seen_frame_{false};
+diff --git a/media/src/adaptive_source.cpp b/media/src/adaptive_source.cpp
+index 05e5021..2cc75e1 100644
+--- a/media/src/adaptive_source.cpp
++++ b/media/src/adaptive_source.cpp
+@@ -454,6 +454,18 @@ struct AdaptiveSource::Impl {
+     int64_t decided_limit[2] = {0, 0};
+     std::atomic<int> switch_count{0};
+     std::atomic<int> audio_switch_count{0};
++    // The viewer's video rendition (set_video_rendition): an index into `ladder`, -1 automatic. Any
++    // thread writes it; the reader acts on it in maybe_switch().
++    std::atomic<int> pin{-1};
++    int pin_seen = -1;    // reader: the pin maybe_switch() last saw
++    int pin_failed = -1;  // reader: a rendition the pin could not switch to (not retried until it changes)
++    // Published for video_renditions() on any thread (pub_mutex): the ladder as the viewer sees it,
++    // its rendition indices, and where each video rendition took over (content time, the rendition's
++    // first-Period index), newest last, since the last open_at().
++    mutable std::mutex pub_mutex;
++    std::vector<VideoRendition> pub_list;
++    std::vector<int> pub_ladder;
++    std::deque<std::pair<int64_t, int>> landed;
+     std::atomic<bool> interrupted{false};
+     std::mutex fetch_mutex;
+     std::shared_ptr<async::CancellationSource> fetch_cancel = std::make_shared<async::CancellationSource>();
+@@ -1059,6 +1071,34 @@ struct AdaptiveSource::Impl {
+         if (std::find(ladder.begin(), ladder.end(), base) == ladder.end()) ladder = {base};
+     }
+ 
++    // The ladder for video_renditions(), from the manifest; nothing has played from it yet.
++    void publish_ladder() {
++        std::vector<VideoRendition> list;
++        for (int k : ladder) {
++            const Rendition &r = pres.renditions[static_cast<size_t>(k)];
++            VideoRendition v;
++            v.width = r.width;
++            v.height = r.height;
++            v.bandwidth = r.bandwidth;
++            v.codec = video_codec(r);
++            v.codec_label = r.codecs.empty() ? "avc1" : codec_entry(r.codecs, TrackType::Video);
++            v.frame_rate = r.frame_rate;
++            list.push_back(std::move(v));
++        }
++        std::lock_guard<std::mutex> lock(pub_mutex);
++        pub_list = std::move(list);
++        pub_ladder = ladder;
++        landed.clear();
++    }
++
++    // The video plays `rendition` (its first-Period index) from `from_us` on; `reset` after a seek.
++    void note_landed(int64_t from_us, int rendition, bool reset) {
++        std::lock_guard<std::mutex> lock(pub_mutex);
++        if (reset) landed.clear();
++        landed.emplace_back(from_us, rendition);
++        while (landed.size() > 16) landed.pop_front();
++    }
++
+     // Bandwidth of what a lane plays, or is about to play once its switch lands.
+     int64_t lane_bandwidth(const Lane &l) const {
+         const int r = l.next ? l.next->rendition : l.rendition;
+@@ -1110,11 +1150,25 @@ struct AdaptiveSource::Impl {
+ 
+     // Starts bitrate switches when the estimate calls for another rung: the video lane over the
+     // whole estimate, then a separate audio lane over what the video leaves of it (and of the limit).
++    // A video rendition the viewer pinned replaces the estimate for the video.
+     void maybe_switch() {
+-        if (!opt.adaptive_bitrate || lanes.empty()) return;
++        if (lanes.empty()) return;
+         const int64_t estimate = estimator.estimate_bps();
+         const int64_t limit = limit_bps.load();
+-        if (lanes[0].want_video) maybe_switch_lane(0, active_ladder, estimate, limit, 0);
++        const int want = pin.load();
++        if (want != pin_seen) {
++            pin_seen = want;
++            pin_failed = -1;
++            decided_samples[0] = -1;  // back to automatic: decide on what is known now
++        }
++        if (lanes[0].want_video) {
++            if (want >= 0) {
++                follow_pin(want);
++            } else if (opt.adaptive_bitrate) {
++                maybe_switch_lane(0, active_ladder, estimate, limit, 0);
++            }
++        }
++        if (!opt.adaptive_bitrate) return;
+         Lane &a = lanes.back();
+         if (pres.format == Presentation::Format::Hls) {
+             // The variant's BANDWIDTH counts its own group's audio: the audio follows the video.
+@@ -1162,6 +1216,28 @@ struct AdaptiveSource::Impl {
+         start_switch(index, rungs[static_cast<size_t>(target)], ("throughput " + mbps(estimate)).c_str());
+     }
+ 
++    // The viewer's rendition (ladder index `want`): switched to at the boundary after the segment the
++    // demuxer is in, replacing a bitrate switch decided before. Within the first Period only.
++    void follow_pin(int want) {
++        Lane &v = lanes[0];
++        int to = -1;
++        {
++            std::lock_guard<std::mutex> lock(pub_mutex);
++            if (want < static_cast<int>(pub_ladder.size())) to = pub_ladder[static_cast<size_t>(want)];
++        }
++        if (to < 0 || to == pin_failed || v.reader == nullptr || v.ended) return;
++        if ((v.next ? v.next->rendition : v.rendition) == to) return;
++        if (pres.renditions[static_cast<size_t>(v.rendition)].period != 0) return;
++        if (std::find(active_ladder.begin(), active_ladder.end(), to) == active_ladder.end()) {
++            WNK_LOGI(kCat, "rendition %s is not one this decoder follows mid-stream: from the next select",
++                     pres.renditions[static_cast<size_t>(to)].id.c_str());
++            pin_failed = to;
++            return;
++        }
++        start_switch(0, to, "chosen", kNoTime, /*soon=*/true);
++        if ((v.next ? v.next->rendition : v.rendition) != to) pin_failed = to;  // not now (e.g. in its last segment)
++    }
++
+     // HLS: the audio rendition that plays beside `variant`: `audio` if its group serves the variant
+     // (one video playlist may be listed once per group), else its rung in a group that does.
+     int variant_audio(int variant, int audio) const {
+@@ -1182,8 +1258,9 @@ struct AdaptiveSource::Impl {
+     }
+ 
+     // Starts switching lane `index` to rendition `to_index` at its next segment boundary, or at
+-    // `cut_us` (VOD) when given.
+-    void start_switch(size_t index, int to_index, const char *reason, int64_t cut_us = kNoTime) {
++    // `cut_us` (VOD) when given. `soon` (the viewer's choice): at the boundary after the segment being
++    // read rather than after everything downloaded ahead, replacing a switch decided before.
++    void start_switch(size_t index, int to_index, const char *reason, int64_t cut_us = kNoTime, bool soon = false) {
+         Lane &v = lanes[index];
+         const char *what = v.want_video ? "video" : "audio";
+         Rendition &to = pres.renditions[static_cast<size_t>(to_index)];
+@@ -1196,6 +1273,7 @@ struct AdaptiveSource::Impl {
+             WNK_LOGW(kCat, "cannot switch %s to %s: %s", what, to.id.c_str(), why.c_str());
+             return;
+         }
++        std::optional<Lane::Switch> dropped;  // a switch replaced: its reader goes after the locks
+         std::lock_guard<std::mutex> plock(pres_mutex);
+         const Rendition &from = pres.renditions[static_cast<size_t>(v.rendition)];
+         const size_t init = (v.span.part ? v.span.part->init != nullptr : from.init.has_value()) ? 1 : 0;
+@@ -1218,10 +1296,18 @@ struct AdaptiveSource::Impl {
+             return;
+         }
+         // Live HLS: the boundary must exist in the target's list too (by number) before cutting.
+-        const size_t delivered = v.reader->stop_after_current();
++        const size_t delivered = soon ? v.reader->stop_after_reading() : v.reader->stop_after_current();
+         const size_t boundary = v.first + (delivered > init ? delivered - init : 0);  // first segment not read
+         if (boundary >= from.segments.size()) {
+-            if (!pres.live || live_ended) return;  // the old one plays to the end
++            if (!pres.live || live_ended) {
++                if (soon && v.next) {
++                    // The old rendition now plays to the end: a switch decided before has nothing left.
++                    std::lock_guard<std::mutex> lock(lanes_mutex);
++                    dropped = std::move(v.next);
++                    v.next.reset();
++                }
++                return;  // the old one plays to the end
++            }
+         }
+         size_t first;
+         if (boundary < from.segments.size() && from.segments[boundary].number >= 0 && pres.live) {
+@@ -1249,6 +1335,7 @@ struct AdaptiveSource::Impl {
+         sw.span = span_of(to, first);
+         sw.reader = make_reader(to, first);  // prefetches while the old rendition plays out
+         std::lock_guard<std::mutex> lock(lanes_mutex);
++        if (v.next) dropped = std::move(v.next);
+         v.next = std::move(sw);
+         WNK_LOGI(kCat, "%s: switching %s %s -> %s at segment %zu", reason, what, mbps(from.bandwidth).c_str(),
+                  mbps(to.bandwidth).c_str(), boundary);
+@@ -1301,6 +1388,7 @@ struct AdaptiveSource::Impl {
+                     sel_audio = sw.rendition;
+                 }
+                 if (pres.renditions[static_cast<size_t>(sw.rendition)].period == 0) lane.head = sw.rendition;
++                if (lane.want_video) note_landed(lane.last_end_us != kNoTime ? lane.last_end_us : position_us, lane.head, false);
+                 const Rendition &a = pres.renditions[static_cast<size_t>(from)];
+                 const Rendition &b = pres.renditions[static_cast<size_t>(sw.rendition)];
+                 if (lane.want_video) {
+@@ -1454,6 +1542,22 @@ struct AdaptiveSource::Impl {
+ 
+     bool open_at(int64_t t, StreamFormat *out, std::string *error) {
+         if (lanes.empty()) return false;
++        // A pinned rendition the decoder follows: reopened on it, instead of switching to it again.
++        if (lanes[0].want_video) {
++            const int want = pin.load();
++            int to = -1;
++            {
++                std::lock_guard<std::mutex> lock(pub_mutex);
++                if (want >= 0 && want < static_cast<int>(pub_ladder.size())) to = pub_ladder[static_cast<size_t>(want)];
++            }
++            if (to >= 0 && to != lanes[0].head && std::find(active_ladder.begin(), active_ladder.end(), to) != active_ladder.end()) {
++                if (!ensure_segments(pres.renditions[static_cast<size_t>(to)], error)) return false;
++                std::lock_guard<std::mutex> plock(pres_mutex);
++                std::lock_guard<std::mutex> lock(lanes_mutex);
++                lanes[0].rendition = lanes[0].head = to;
++                video = to;
++            }
++        }
+         for (Lane &lane : lanes) {
+             if (lane.head < 0 || pres.renditions[static_cast<size_t>(lane.head)].next_period < 0) continue;
+             const int r = locate(lane.head, t, error);
+@@ -1534,6 +1638,7 @@ struct AdaptiveSource::Impl {
+             lanes[i].drop_before_us = main_first_pts;
+         }
+         position_us = t;
++        if (lanes[0].want_video) note_landed(main_first_pts != kNoTime ? main_first_pts : t, lanes[0].head, true);
+         return true;
+     }
+ 
+@@ -2031,6 +2136,15 @@ bool AdaptiveSource::open(const std::string &uri, std::string *error) {
+     m.active_ladder.clear();
+     m.switch_count = 0;
+     m.audio_switch_count = 0;
++    m.pin = -1;
++    m.pin_seen = -1;
++    m.pin_failed = -1;
++    {
++        std::lock_guard<std::mutex> lock(m.pub_mutex);
++        m.pub_list.clear();
++        m.pub_ladder.clear();
++        m.landed.clear();
++    }
+     std::string body, final_url;
+     if (!m.fetch(uri, nullptr, &body, &final_url, error)) return false;
+     const size_t start = body.find_first_not_of(" \t\r\n\xEF\xBB\xBF");
+@@ -2067,6 +2181,7 @@ bool AdaptiveSource::open(const std::string &uri, std::string *error) {
+         return false;
+     }
+     m.build_ladder(m.video);
++    m.publish_ladder();
+     if (m.opt.adaptive_bitrate && m.ladder.size() > 1) {
+         // Start at the best rung the assumed bandwidth carries; measurements take it from there.
+         int start = m.ladder.front();
+@@ -2154,6 +2269,20 @@ bool AdaptiveSource::select(int video_track, int audio_track, const BackendCaps
+     m.caps = caps;
+     m.sel_audio = -1;
+     m.active_ladder.clear();
++    m.pin_failed = -1;
++    if (const int want = m.pin.load(); want >= 0 && video_track == 0) {
++        // The viewer's rendition is where playback goes on (the controller reloads the decoder for it).
++        int to = -1;
++        {
++            std::lock_guard<std::mutex> lock(m.pub_mutex);
++            if (want < static_cast<int>(m.pub_ladder.size())) to = m.pub_ladder[static_cast<size_t>(want)];
++        }
++        if (to >= 0 && to != m.video) {
++            if (!m.ensure_segments(m.pres.renditions[static_cast<size_t>(to)], error)) return false;
++            std::lock_guard<std::mutex> lock(m.pres_mutex);
++            m.video = to;
++        }
++    }
+     if (video_track == 0) {
+         const Rendition &cur = m.pres.renditions[static_cast<size_t>(m.video)];
+         for (int k : m.ladder) {
+@@ -2373,4 +2502,31 @@ bool AdaptiveSource::set_speed(double speed, std::string *why) {
+     return true;
+ }
+ 
++std::vector<VideoRendition> AdaptiveSource::video_renditions(int64_t position_us) const {
++    const Impl &m = *impl_;
++    std::lock_guard<std::mutex> lock(m.pub_mutex);
++    std::vector<VideoRendition> out = m.pub_list;
++    if (m.landed.empty()) return out;
++    int at = m.landed.back().second;
++    if (position_us != kNoTime) {
++        at = m.landed.front().second;
++        for (const auto &[from, rendition] : m.landed) {
++            if (from <= position_us) at = rendition;
++        }
++    }
++    for (size_t i = 0; i < out.size() && i < m.pub_ladder.size(); ++i) out[i].playing = m.pub_ladder[i] == at;
++    return out;
++}
++
++bool AdaptiveSource::set_video_rendition(int index, std::string *why) {
++    Impl &m = *impl_;
++    std::lock_guard<std::mutex> lock(m.pub_mutex);
++    if (index < -1 || index >= static_cast<int>(m.pub_list.size())) {
++        if (why != nullptr) *why = "no video rendition " + std::to_string(index);
++        return false;
++    }
++    m.pin = index;
++    return true;
++}
++
+ }  // namespace wnk::media
+diff --git a/media/src/controller.cpp b/media/src/controller.cpp
+index cec7eaa..3cab9a0 100644
+--- a/media/src/controller.cpp
++++ b/media/src/controller.cpp
+@@ -58,6 +58,7 @@ struct PlaybackController::Core {
+     void set_video_area(const Rect &pixels);
+     void set_audio_track(int track);
+     void set_speed(double speed);
++    void set_video_rendition(int index) { post({Cmd::Rendition, {}, index}); }
+ 
+     // Subtitle track to show (a stream index from MediaInfo, -1 for none).
+     void set_subtitle_track(int track) { subtitle_track_.store(track); }
+@@ -70,11 +71,11 @@ struct PlaybackController::Core {
+     PlayState state() const;
+     const char *backend_name() const { return backend_->name(); }  // may change at open (AutoBackend)
+ 
+-    enum class Cmd : uint8_t { Open, Play, Pause, Seek, Stop, Audio, Fail, Speed };
++    enum class Cmd : uint8_t { Open, Play, Pause, Seek, Stop, Audio, Fail, Speed, Rendition };
+     struct Command {
+         Cmd cmd;
+         std::string uri;     // Fail: the backend's reason
+-        int64_t pts_us = 0;  // Audio: the track
++        int64_t pts_us = 0;  // Audio: the track; Rendition: the index
+         bool release = false;  // Pause: unload the decoder even if the backend can pause
+         uint64_t seek_gen = 0;  // Seek: seek_gen_ when it was asked for
+         double speed = 1.0;     // Speed
+@@ -99,6 +100,15 @@ struct PlaybackController::Core {
+     void do_resume();
+     void do_audio(int track);
+     void do_speed(double speed);
++    void do_rendition(int index);
++    // A re-select at the position (another audio track, speed or video rendition): stops feeding,
++    // unloads the decoder and returns where playback was.
++    int64_t stop_for_reselect(PlayState before);
++    // After it: paused stays paused at `at` (do_resume reloads there); otherwise the source seeks
++    // there and the decoder is loaded again. `what` names the change in a failure.
++    void restart_at(PlayState before, int64_t at, const char *what);
++    // Whether rendition `r` needs the decoder reloaded rather than switched to mid-stream.
++    bool needs_reload(const VideoRendition &r, const StreamFormat &loaded) const;
+     bool load_backend();
+     void unload_backend();
+     // A refusal before the first picture: the backend switches decoders and the media opens again
+@@ -235,6 +245,7 @@ bool PlaybackController::stop() { return core_->stop(); }
+ void PlaybackController::set_video_area(const Rect &pixels) { core_->set_video_area(pixels); }
+ void PlaybackController::set_audio_track(int track) { core_->set_audio_track(track); }
+ void PlaybackController::set_speed(double speed) { core_->set_speed(speed); }
++void PlaybackController::set_video_rendition(int index) { core_->set_video_rendition(index); }
+ void PlaybackController::set_subtitle_track(int track) { core_->subtitle_track_.store(track); }
+ bool PlaybackController::add_subtitle_track(TrackInfo info, std::vector<std::shared_ptr<const SubtitleCue>> cues) {
+     return core_->add_subtitle_track(std::move(info), std::move(cues));
+@@ -368,20 +379,24 @@ bool PlaybackController::Core::stop() {
+ void PlaybackController::Core::set_video_area(const Rect &pixels) { backend_->set_area(pixels); }
+ 
+ PlaybackSnapshot PlaybackController::Core::snapshot() const {
+-    std::lock_guard<std::mutex> lock(mutex_);
+-    PlaybackSnapshot s = snap_;
+-    const int64_t backend_pos = backend_->caps().position ? backend_->position_us() : kNoTime;
+-    if (backend_pos != kNoTime) {
+-        s.position_us = backend_pos;
+-        s.position_estimated = false;
+-    } else {
+-        s.position_us = estimated_position();
+-        s.position_estimated = true;
+-    }
+-    if (seek_target_us_ != kNoTime) {
+-        s.position_us = seek_target_us_;
+-        s.position_estimated = true;
++    PlaybackSnapshot s;
++    {
++        std::lock_guard<std::mutex> lock(mutex_);
++        s = snap_;
++        const int64_t backend_pos = backend_->caps().position ? backend_->position_us() : kNoTime;
++        if (backend_pos != kNoTime) {
++            s.position_us = backend_pos;
++            s.position_estimated = false;
++        } else {
++            s.position_us = estimated_position();
++            s.position_estimated = true;
++        }
++        if (seek_target_us_ != kNoTime) {
++            s.position_us = seek_target_us_;
++            s.position_estimated = true;
++        }
+     }
++    if (s.state != PlayState::Idle && s.state != PlayState::Opening) s.video_renditions = source_->video_renditions(s.position_us);
+     return s;
+ }
+ 
+@@ -433,6 +448,7 @@ void PlaybackController::Core::set_state(PlayState s, const std::string &error)
+         copy.position_us = estimated_position();
+         alive = alive_;
+     }
++    if (s != PlayState::Idle && s != PlayState::Opening) copy.video_renditions = source_->video_renditions(copy.position_us);
+     cv_.notify_all();  // stop() waits for Stopped
+     WNK_LOGI(kCat, "%s -> %s%s%s", play_state_name(from), play_state_name(s), error.empty() ? "" : ": ", error.c_str());
+     main_.post([this, alive, from, s, copy] {
+@@ -558,6 +574,7 @@ bool PlaybackController::Core::apply(const Command &c) {
+             return false;
+         case Cmd::Audio: do_audio(static_cast<int>(c.pts_us)); break;
+         case Cmd::Speed: do_speed(c.speed); break;
++        case Cmd::Rendition: do_rendition(static_cast<int>(c.pts_us)); break;
+         case Cmd::Fail: {
+             const PlayState s = state();
+             if (s != PlayState::Idle && s != PlayState::Error && s != PlayState::Stopped && !rescue(c.uri)) {
+@@ -580,6 +597,7 @@ void PlaybackController::Core::do_open(const std::string &uri) {
+     source_done_ = false;
+     eos_seen_ = false;
+     source_->set_speed(1.0, nullptr);  // every open starts at 1x (snap_ below resets the speed)
++    source_->set_video_rendition(-1, nullptr);  // and on automatic
+     {
+         std::lock_guard<std::mutex> lock(mutex_);
+         snap_ = PlaybackSnapshot{};
+@@ -870,21 +888,8 @@ void PlaybackController::Core::do_audio(int track) {
+     }
+     if (a == nullptr || a->type != TrackType::Audio || track == old) return;
+     const TrackInfo *v = info.track(video);
+-    int64_t at;
+-    {
+-        std::lock_guard<std::mutex> lock(mutex_);
+-        at = paused_at_us_ != kNoTime ? paused_at_us_ : clock_running_ ? raw_position() : clock_base_us_;
+-        if (at == kNoTime || at < 0) at = 0;
+-        clock_running_ = false;
+-    }
+     // Selecting can fetch (DASH/HLS: the new rendition's init segment), so say so before it starts.
+-    if (before != PlayState::Paused) set_state(PlayState::Seeking);
+-    feeding_ = false;
+-    park_reader();
+-    leave_buffering(false);
+-    clear_lanes();
+-    unload_backend();
+-    source_->reset_interrupt();
++    const int64_t at = stop_for_reselect(before);
+     StreamFormat format;
+     std::string err;
+     backend_->prepare(info, v, a);
+@@ -904,29 +909,7 @@ void PlaybackController::Core::do_audio(int track) {
+         snap_.audio_track = track;
+     }
+     WNK_LOGI(kCat, "audio track %d (%s) at %.2f s", track, format.audio ? codec_name(format.audio->codec) : "-", at / 1e6);
+-    if (before == PlayState::Paused) {
+-        std::lock_guard<std::mutex> lock(mutex_);
+-        paused_at_us_ = at;
+-        return;  // do_resume loads the decoder and seeks to `at`
+-    }
+-    source_done_ = false;
+-    eos_seen_ = false;
+-    priming_ = true;
+-    if (!source_->seek(at, &err)) {
+-        fail("seek after audio change failed: " + err);
+-        return;
+-    }
+-    if (!load_backend()) return;
+-    {
+-        std::lock_guard<std::mutex> lock(mutex_);
+-        clock_base_us_ = at;
+-        paused_at_us_ = kNoTime;
+-        last_primary_pts_ = kNoTime;
+-        last_any_pts_ = kNoTime;
+-        splice_delay_us_ = 0;
+-    }
+-    feeding_ = before != PlayState::Ready;
+-    set_state(before == PlayState::Ready ? PlayState::Ready : PlayState::Playing);
++    restart_at(before, at, "audio change");
+ }
+ 
+ void PlaybackController::Core::do_speed(double speed) {
+@@ -958,20 +941,7 @@ void PlaybackController::Core::do_speed(double speed) {
+         WNK_LOGW(kCat, "speed %.2fx refused: %s", speed, err.c_str());
+         return;
+     }
+-    int64_t at;
+-    {
+-        std::lock_guard<std::mutex> lock(mutex_);
+-        at = paused_at_us_ != kNoTime ? paused_at_us_ : clock_running_ ? raw_position() : clock_base_us_;
+-        if (at == kNoTime || at < 0) at = 0;
+-        clock_running_ = false;
+-    }
+-    if (before != PlayState::Paused) set_state(PlayState::Seeking);
+-    feeding_ = false;
+-    park_reader();
+-    leave_buffering(false);
+-    clear_lanes();
+-    unload_backend();
+-    source_->reset_interrupt();
++    const int64_t at = stop_for_reselect(before);
+     const MediaInfo &info = source_->info();
+     const TrackInfo *v = info.track(video), *a = info.track(audio);
+     backend_->prepare(info, v, a);
+@@ -990,16 +960,128 @@ void PlaybackController::Core::do_speed(double speed) {
+         snap_.speed = speed;
+     }
+     WNK_LOGI(kCat, "speed %.2fx at %.2f s", speed, at / 1e6);
++    restart_at(before, at, "a speed change");  // paused: do_resume loads the decoder at this speed
++}
++
++bool PlaybackController::Core::needs_reload(const VideoRendition &r, const StreamFormat &loaded) const {
++    if (!loaded.video || r.width <= 0 || r.height <= 0) return false;
++    const VideoFormat &v = *loaded.video;
++    if (r.width == v.width && r.height == v.height) return false;
++    if (!backend_->caps().adaptive_resolution) return true;
++    int w = 0, h = 0;
++    if (backend_->adaptive_limit(&w, &h)) return r.width > w || r.height > h;
++    return r.width > v.width || r.height > v.height;  // no stated bound: only what it was loaded with is sure
++}
++
++// A video rendition chosen by the viewer: the source switches to it at its next segment boundary while
++// playback goes on, unless the decoder as loaded cannot follow that picture; then it is reloaded at the
++// position for it, as for a speed change.
++void PlaybackController::Core::do_rendition(int index) {
++    const PlayState before = state();
++    if (before != PlayState::Ready && before != PlayState::Playing && before != PlayState::Paused &&
++        before != PlayState::Seeking) {
++        WNK_LOGI(kCat, "video rendition %d ignored in %s", index, play_state_name(before));
++        return;
++    }
++    const std::vector<VideoRendition> list = source_->video_renditions(kNoTime);
++    double speed;
++    int video, audio, pinned;
++    StreamFormat format;
++    {
++        std::lock_guard<std::mutex> lock(mutex_);
++        speed = snap_.speed;
++        video = snap_.video_track;
++        audio = snap_.audio_track;
++        pinned = snap_.video_rendition_pinned;
++        format = snap_.format;
++    }
++    if (index == pinned) return;
++    if (index < -1 || index >= static_cast<int>(list.size()) || video < 0) {
++        WNK_LOGW(kCat, "video rendition %d ignored: %zu to choose from", index, list.size());
++        return;
++    }
++    std::string err;
++    bool reload = false;
++    if (index >= 0) {
++        const VideoRendition &r = list[static_cast<size_t>(index)];
++        if (r.frame_rate > 0 && r.frame_rate * speed > kMaxFedFrameRate) {
++            WNK_LOGW(kCat, "video rendition %d refused: %.3f fps would be fed at %.1f fps", index, r.frame_rate,
++                     r.frame_rate * speed);
++            return;
++        }
++        reload = needs_reload(r, format);
++    }
++    if (!source_->set_video_rendition(index, &err)) {
++        WNK_LOGW(kCat, "video rendition %d refused: %s", index, err.c_str());
++        return;
++    }
++    if (!reload) {
++        {
++            std::lock_guard<std::mutex> lock(mutex_);
++            snap_.video_rendition_pinned = index;
++        }
++        if (index < 0) {
++            WNK_LOGI(kCat, "video rendition: by throughput");
++        } else {
++            const VideoRendition &r = list[static_cast<size_t>(index)];
++            WNK_LOGI(kCat, "video rendition %d (%dx%d, %lld kb/s) from the next segment", index, r.width, r.height,
++                     static_cast<long long>(r.bandwidth / 1000));
++        }
++        return;
++    }
++    const VideoRendition &r = list[static_cast<size_t>(index)];
++    const int64_t at = stop_for_reselect(before);
++    const MediaInfo &info = source_->info();
++    const TrackInfo *v = info.track(video), *a = info.track(audio);
++    backend_->prepare(info, v, a);
++    if (!source_->select(video, audio, backend_->caps(), &format, &err)) {
++        WNK_LOGW(kCat, "video rendition %d not playable (%s); keeping %d", index, err.c_str(), pinned);
++        source_->set_video_rendition(pinned, nullptr);
++        index = pinned;
++        if (!source_->select(video, audio, backend_->caps(), &format, &err)) {
++            fail("tracks not playable: " + err);
++            return;
++        }
++    }
++    {
++        std::lock_guard<std::mutex> lock(mutex_);
++        snap_.format = format;
++        snap_.video_rendition_pinned = index;
++    }
++    WNK_LOGI(kCat, "video rendition %d (%dx%d): the decoder is reloaded for it at %.2f s", index, r.width, r.height, at / 1e6);
++    restart_at(before, at, "a rendition change");
++}
++
++int64_t PlaybackController::Core::stop_for_reselect(PlayState before) {
++    int64_t at;
++    {
++        std::lock_guard<std::mutex> lock(mutex_);
++        at = paused_at_us_ != kNoTime ? paused_at_us_ : clock_running_ ? raw_position() : clock_base_us_;
++        if (at == kNoTime || at < 0) at = 0;
++        clock_running_ = false;
++    }
++    if (before != PlayState::Paused) set_state(PlayState::Seeking);
++    feeding_ = false;
++    park_reader();
++    leave_buffering(false);
++    clear_lanes();
++    unload_backend();
++    source_->reset_interrupt();
++    return at;
++}
++
++void PlaybackController::Core::restart_at(PlayState before, int64_t at, const char *what) {
+     if (before == PlayState::Paused) {
+         std::lock_guard<std::mutex> lock(mutex_);
+         paused_at_us_ = at;
+-        return;  // do_resume loads the decoder at this speed and seeks to `at`
++        return;  // do_resume loads the decoder and seeks to `at`
+     }
+     source_done_ = false;
+     eos_seen_ = false;
+     priming_ = true;
++    std::string err;
+     if (!source_->seek(at, &err)) {
+-        fail("seek after a speed change failed: " + err);
++        fail(std::string("seek after ") + what + " failed: " + err);
+         return;
+     }
+     if (!load_backend()) return;
+@@ -1014,7 +1096,6 @@ void PlaybackController::Core::do_speed(double speed) {
+     feeding_ = before != PlayState::Ready;
+     set_state(before == PlayState::Ready ? PlayState::Ready : PlayState::Playing);
+ }
+-
+ void PlaybackController::Core::clear_lanes() {
+     {
+         std::lock_guard<std::mutex> lock(lanes_mutex_);
+diff --git a/media/src/starfish_backend.cpp b/media/src/starfish_backend.cpp
+index f612927..39d8029 100644
+--- a/media/src/starfish_backend.cpp
++++ b/media/src/starfish_backend.cpp
+@@ -366,20 +366,29 @@ void StarfishBackend::frame_rate_fraction(double fps, int64_t *num, int64_t *den
+     *den = 1000;
+ }
+ 
+-std::string StarfishBackend::build_load_payload(const StarfishLoad &l) {
+-    const char *video = codec_string(l.video);
+-    const char *audio = codec_string(l.audio);
+-    const bool has_audio = audio != nullptr;
++bool StarfishBackend::load_envelope(const StarfishLoad &l, int *max_width, int *max_height) {
+     // The sink the pipeline allocates for (PlxNative's envelope): H.264 that fits FHD declares
+-    // 1920x1080 (webOS 10.3.1 refuses H.264 declared as 4K), everything else 3840x2160. H.264
+-    // declares its own rate class; HEVC stays at 60, the value its Dolby Vision runs were verified at.
+-    // A TV that reports a smaller decoder (an FHD set) bounds the envelope further.
++    // 1920x1080 (webOS 10.3.1 refuses H.264 declared as 4K), everything else 3840x2160. A TV that
++    // reports a smaller decoder (an FHD set) bounds the envelope further.
+     const bool fhd = l.video == CodecId::H264 && l.width > 0 && l.height > 0 && l.width <= 1920 && l.height <= 1088;
+     int max_w = fhd ? 1920 : 3840, max_h = fhd ? 1080 : 2160;
+     if (l.decoder_max_width > 0 && l.decoder_max_height > 0) {
+         max_w = std::min(max_w, l.decoder_max_width);
+         max_h = std::min(max_h, l.decoder_max_height);
+     }
++    *max_width = max_w;
++    *max_height = max_h;
++    return l.frame_rate > 0;  // adaptiveResolution goes with a known frame rate
++}
++
++std::string StarfishBackend::build_load_payload(const StarfishLoad &l) {
++    const char *video = codec_string(l.video);
++    const char *audio = codec_string(l.audio);
++    const bool has_audio = audio != nullptr;
++    // H.264 declares its own rate class; HEVC stays at 60, the value its Dolby Vision runs were
++    // verified at.
++    int max_w = 0, max_h = 0;
++    load_envelope(l, &max_w, &max_h);
+     const int max_fps = l.video == CodecId::H264 && l.frame_rate > 0 ? frame_rate_class(l.frame_rate) : 60;
+     std::string codec = std::string("{\"video\":\"") + (video != nullptr ? video : "H264") + "\"";
+     if (has_audio) codec += std::string(",\"audio\":\"") + audio + "\"";
+@@ -922,11 +931,23 @@ bool StarfishBackend::load(const StreamFormat &format, std::string *error) {
+         native_seek_pending_ = false;
+         pcm_lead_us_ = pcm_lead_us;
+         splice_first_out_us_ = kNoTime;
++        int w = 0, h = 0;
++        const bool adaptive = load_envelope(l, &w, &h);
++        envelope_w_ = adaptive ? w : 0;
++        envelope_h_ = adaptive ? h : 0;
+     }
+     // Placing the window is an SDL call: the main thread does it through set_area().
+     return true;
+ }
+ 
++bool StarfishBackend::adaptive_limit(int *width, int *height) const {
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (envelope_w_ <= 0 || envelope_h_ <= 0) return false;
++    *width = envelope_w_;
++    *height = envelope_h_;
++    return true;
++}
++
+ MediaBackend::Feed StarfishBackend::feed(const Packet &p) {
+     if (p.type != TrackType::Video && p.type != TrackType::Audio) return Feed::Accepted;
+     void *object;
+diff --git a/tests/integration/test_adaptive_source.cpp b/tests/integration/test_adaptive_source.cpp
+index c276e53..071a6a6 100644
+--- a/tests/integration/test_adaptive_source.cpp
++++ b/tests/integration/test_adaptive_source.cpp
+@@ -1685,4 +1685,140 @@ TEST("adaptive source: a live presentation stays at 1x; speeds out of range are
+     REQUIRE(vod.open(url("ts.m3u8"), &err));
+     CHECK(!vod.set_speed(8.0, &err));
+     CHECK(vod.set_speed(0.5, &err));
++}
++namespace {
++
++int playing_height(const AdaptiveSource &s, int64_t at) {
++    for (const VideoRendition &r : s.video_renditions(at)) {
++        if (r.playing) return r.height;
++    }
++    return -1;
++}
++
++}  // namespace
++
++TEST("adaptive source: a chosen video rendition takes over after the segment being read, not after the read-ahead") {
++    SKIP_UNLESS_READY();
++    AdaptiveSourceOptions o = options();
++    o.initial_bandwidth = 500000;  // starts on 320x240; the fast link would take it up to 640x480
++    AdaptiveSource s(o);           // 12 s read ahead by default
++    std::string err;
++    REQUIRE(s.open(url("l.mpd"), &err));
++    const Presentation &pres = s.presentation();
++    auto height = [&](int r) { return pres.renditions[static_cast<size_t>(r)].height; };
++    StreamFormat f;
++    REQUIRE(s.select(0, 1, starfish_like(), &f, &err));
++    const std::vector<VideoRendition> list = s.video_renditions(kNoTime);
++    REQUIRE(list.size() == 3);
++    CHECK_EQ(list[0].height, 120);
++    CHECK_EQ(list[2].height, 480);
++    CHECK(list[0].bandwidth < list[1].bandwidth && list[1].bandwidth < list[2].bandwidth);
++    CHECK(list[1].playing && !list[0].playing && !list[2].playing);
++    CHECK(list[1].codec == CodecId::H264);
++    CHECK(!s.set_video_rendition(3, &err));
++    Packet p;
++    std::vector<std::pair<int64_t, int>> video;  // (pts, height of the rendition read)
++    int64_t last_dts = INT64_MIN;
++    bool monotonic = true;
++    while (s.read(&p, &err) == MediaSource::Read::Packet) {
++        if (p.type != TrackType::Video) continue;
++        monotonic = monotonic && p.dts_us > last_dts;
++        last_dts = p.dts_us;
++        video.emplace_back(p.pts_us, height(s.video_rendition()));
++        if (video.size() == 50) REQUIRE(s.set_video_rendition(0, &err));  // at 2 s: the lowest
++    }
++    CHECK_EQ(video.size(), size_t{500});  // every frame once
++    CHECK(monotonic);
++    int64_t first_low = kNoTime;
++    bool high = false;
++    for (const auto &[pts, h] : video) {
++        if (h == 120 && first_low == kNoTime) first_low = pts;
++        high = high || h == 480;
++        if (first_low != kNoTime) CHECK_EQ(h, 120);  // pinned: the throughput no longer moves it
++    }
++    std::printf("  pinned at 2.0 s, the lowest rendition from %.2f s\n", first_low / 1e6);
++    CHECK(first_low != kNoTime && first_low <= 6000000);  // a segment or two, not the 12 s read ahead
++    CHECK(!high);
++    CHECK_EQ(playing_height(s, 1000000), 240);  // what played where
++    CHECK_EQ(playing_height(s, 15000000), 120);
++    // A seek reopens on the pinned rendition.
++    REQUIRE(s.seek(8000000, &err));
++    REQUIRE(s.read(&p, &err) == MediaSource::Read::Packet);
++    CHECK_EQ(height(s.video_rendition()), 120);
++}
++
++TEST("adaptive source: back to automatic, the throughput moves the video again; select() starts on a pinned rendition") {
++    SKIP_UNLESS_READY();
++    AdaptiveSourceOptions o = options();
++    o.initial_bandwidth = 500000;
++    o.max_ahead_us = 4000000;
++    AdaptiveSource s(o);
++    std::string err;
++    REQUIRE(s.open(url("l.mpd"), &err));
++    const Presentation &pres = s.presentation();
++    auto height = [&](int r) { return pres.renditions[static_cast<size_t>(r)].height; };
++    REQUIRE(s.set_video_rendition(0, &err));  // before select: it starts there
++    StreamFormat f;
++    REQUIRE(s.select(0, 1, starfish_like(), &f, &err));
++    REQUIRE(f.video);
++    CHECK_EQ(f.video->height, 120);
++    Packet p;
++    size_t frames = 0;
++    int last = 0;
++    while (s.read(&p, &err) == MediaSource::Read::Packet) {
++        if (p.type != TrackType::Video) continue;
++        if (++frames == 100) REQUIRE(s.set_video_rendition(-1, &err));  // at 4 s
++        last = height(s.video_rendition());
++    }
++    CHECK_EQ(frames, size_t{500});
++    CHECK_EQ(last, 480);  // localhost is fast
++}
++
++TEST("adaptive source: a chosen HLS variant with muxed audio, seamlessly; a size the backend cannot follow waits for select()") {
++    SKIP_UNLESS_READY();
++    AdaptiveSourceOptions o = options();
++    o.initial_bandwidth = 3000000;  // 640x480
++    o.adaptive_bitrate = false;     // only the viewer moves it
++    AdaptiveSource s(o);
++    std::string err;
++    REQUIRE(s.open(url("hm.m3u8"), &err));
++    const Presentation &pres = s.presentation();
++    auto height = [&](int r) { return pres.renditions[static_cast<size_t>(r)].height; };
++    StreamFormat f;
++    REQUIRE(s.select(0, 1, starfish_like(), &f, &err));
++    REQUIRE(s.video_renditions(kNoTime).size() == 2);
++    Packet p;
++    size_t video = 0;
++    std::vector<int64_t> audio;
++    int last = 0;
++    while (s.read(&p, &err) == MediaSource::Read::Packet) {
++        if (p.type == TrackType::Audio) audio.push_back(p.pts_us);
++        if (p.type != TrackType::Video) continue;
++        if (++video == 125) REQUIRE(s.set_video_rendition(0, &err));  // at 5 s
++        last = height(s.video_rendition());
++    }
++    CHECK_EQ(video, size_t{500});
++    CHECK_EQ(last, 120);
++    CHECK_EQ(s.switches(), 1);
++    // The muxed audio carries on across the switch: every AAC frame once, in order.
++    CHECK(audio.size() >= 930 && audio.size() <= 945);
++    bool even = true;
++    for (size_t i = 1; i < audio.size(); ++i) {
++        const int64_t step = audio[i] - audio[i - 1];
++        even = even && step > 15000 && step < 30000;
++    }
++    CHECK(even);
++
++    // Without adaptive resolution the other size is not switched to mid-stream; select() starts on it.
++    AdaptiveSource n(o);
++    REQUIRE(n.open(url("hm.m3u8"), &err));
++    BackendCaps fixed = starfish_like();
++    fixed.adaptive_resolution = false;
++    REQUIRE(n.select(0, 1, fixed, &f, &err));
++    REQUIRE(n.set_video_rendition(0, &err));
++    for (int i = 0; i < 300; ++i) REQUIRE(n.read(&p, &err) == MediaSource::Read::Packet);
++    CHECK_EQ(n.switches(), 0);
++    CHECK_EQ(height(n.video_rendition()), 480);
++    REQUIRE(n.select(0, 1, fixed, &f, &err));
++    CHECK_EQ(f.video->height, 120);
+ }
+\ No newline at end of file
+diff --git a/tests/unit/test_media.cpp b/tests/unit/test_media.cpp
+index 5ac4e81..6502434 100644
+--- a/tests/unit/test_media.cpp
++++ b/tests/unit/test_media.cpp
+@@ -59,6 +59,23 @@ class ScriptedSource : public MediaSource {
+         speed_ = s;
+         return true;
+     }
++    // Video renditions to choose from (none: a single picture); select() delivers the pinned one's size.
++    std::vector<VideoRendition> renditions;
++    std::atomic<int> pinned{-1};
++    std::atomic<int> selects{0};
++    std::vector<VideoRendition> video_renditions(int64_t) const override {
++        std::vector<VideoRendition> out = renditions;
++        for (size_t i = 0; i < out.size(); ++i) out[i].playing = static_cast<int>(i) == pinned.load();
++        return out;
++    }
++    bool set_video_rendition(int index, std::string *why) override {
++        if (index >= static_cast<int>(renditions.size())) {
++            if (why != nullptr) *why = "no such rendition";
++            return false;
++        }
++        pinned = index;
++        return true;
++    }
+ 
+     bool open(const std::string &uri, std::string *error) override {
+         if (uri == "block") {
+@@ -123,7 +140,12 @@ class ScriptedSource : public MediaSource {
+         }
+         selected_audio = a;
+         speed_milli = static_cast<int>(speed_ * 1000);
++        ++selects;
+         if (v >= 0) out->video = VideoFormat{CodecId::H264, 1280, 720, 25};
++        if (v >= 0 && pinned >= 0) {
++            out->video->width = renditions[static_cast<size_t>(pinned.load())].width;
++            out->video->height = renditions[static_cast<size_t>(pinned.load())].height;
++        }
+         if (a >= 0) {
+             // As a real source would: decode to PCM when the backend does not take AAC.
+             out->audio = AudioFormat{caps.accepts(CodecId::Aac) ? CodecId::Aac : CodecId::PcmS16, 48000, 2, {}};
+@@ -215,6 +237,9 @@ class PacedBackend : public MediaBackend {
+         std::atomic<int> loaded_fps_milli{0};          // video frame rate of the last load, x1000
+         std::atomic<int> loaded_speed_milli{0};        // playback speed at the last load, x1000
+         std::atomic<int64_t> position{kNoTime};        // what position_us() answers (kNoTime: no picture yet)
++        std::atomic<bool> adaptive_resolution{false};  // caps().adaptive_resolution
++        std::atomic<int> limit_w{0}, limit_h{0};       // adaptive_limit(); 0: unknown
++        std::atomic<int> loaded_height{0};             // video height of the last load
+         AudioFormat audio_format;
+         std::mutex m;
+     };
+@@ -230,13 +255,21 @@ class PacedBackend : public MediaBackend {
+         c.pause_drains = log_->pause_drains;
+         c.seek_splices = log_->seek_splices;
+         c.splice_gap_us = log_->seek_splices ? 100000 : 0;
++        c.adaptive_resolution = log_->adaptive_resolution;
+         return c;
+     }
++    bool adaptive_limit(int *w, int *h) const override {
++        if (log_->limit_w <= 0) return false;
++        *w = log_->limit_w;
++        *h = log_->limit_h;
++        return true;
++    }
+     void set_event_callback(EventFn fn) override { events_ = std::move(fn); }
+     bool splice_settled() const override { return log_->splice_settled; }
+     bool load(const StreamFormat &f, std::string *error) override {
+         ++log_->loads;
+         if (f.video) log_->loaded_fps_milli = static_cast<int>(f.video->frame_rate * 1000);
++        if (f.video) log_->loaded_height = f.video->height;
+         log_->loaded_speed_milli = static_cast<int>(playback_speed() * 1000);
+         if (log_->refuse_load) {
+             *error = "refused";
+@@ -1479,3 +1512,103 @@ TEST("controller: a speed set while paused applies on play; a new open starts at
+     CHECK_EQ(r.pc->snapshot().speed, 1.0);
+     CHECK(r.pc->stop());
+ }
++
++namespace {
++
++std::vector<VideoRendition> ladder3() {
++    auto r = [](int w, int h, int64_t bw, double fps) {
++        VideoRendition v;
++        v.width = w;
++        v.height = h;
++        v.bandwidth = bw;
++        v.codec = CodecId::H264;
++        v.frame_rate = fps;
++        return v;
++    };
++    return {r(640, 360, 800000, 25), r(1280, 720, 2500000, 25), r(1920, 1080, 5000000, 50)};
++}
++
++std::unique_ptr<ScriptedSource> with_renditions() {
++    auto s = std::make_unique<ScriptedSource>(60000000);
++    s->renditions = ladder3();
++    return s;
++}
++
++}  // namespace
++
++TEST("controller: a video rendition the decoder follows is left to the source while playing; -1 is automatic again") {
++    Rig r(with_renditions(), /*can_pause=*/true);
++    r.log->adaptive_resolution = true;
++    r.log->limit_w = 1920;  // the loaded decoder grows to 1080p (Starfish's envelope)
++    r.log->limit_h = 1080;
++    r.pc->open("x");
++    REQUIRE(r.wait([&] { return r.log->video.load() > 10 && r.pc->state() == PlayState::Playing; }));
++    PlaybackSnapshot s = r.pc->snapshot();
++    REQUIRE(s.video_renditions.size() == 3);
++    CHECK_EQ(s.video_rendition_pinned, -1);
++    const int loads = r.log->loads.load(), selects = r.source->selects.load();
++    r.pc->set_video_rendition(2);  // larger than loaded, within the envelope
++    REQUIRE(r.wait([&] { return r.pc->snapshot().video_rendition_pinned == 2; }));
++    CHECK_EQ(r.source->pinned.load(), 2);
++    CHECK(r.pc->snapshot().video_renditions[2].playing);
++    r.pc->set_video_rendition(0);
++    REQUIRE(r.wait([&] { return r.pc->snapshot().video_rendition_pinned == 0; }));
++    r.pc->set_video_rendition(-1);
++    REQUIRE(r.wait([&] { return r.pc->snapshot().video_rendition_pinned == -1; }));
++    CHECK_EQ(r.source->pinned.load(), -1);
++    r.pc->set_video_rendition(7);  // no such rendition
++    std::this_thread::sleep_for(100ms);
++    CHECK_EQ(r.pc->snapshot().video_rendition_pinned, -1);
++    CHECK_EQ(r.log->loads.load(), loads);  // never reloaded, never paused
++    CHECK_EQ(r.source->selects.load(), selects);
++    CHECK(r.pc->state() == PlayState::Playing);
++    CHECK(r.pc->stop());
++}
++
++TEST("controller: a video rendition the loaded decoder cannot follow reloads it at the position") {
++    Rig r(with_renditions(), true);  // no adaptive resolution: any other size
++    r.pc->open("x");
++    REQUIRE(r.wait([&] { return r.log->video.load() > 10 && r.pc->state() == PlayState::Playing; }));
++    int loads = r.log->loads.load();
++    const int seeks = r.source->seeks.load();
++    r.pc->set_video_rendition(0);
++    REQUIRE(r.wait([&] { return r.pc->snapshot().video_rendition_pinned == 0 && r.log->loads.load() == loads + 1; }));
++    REQUIRE(r.wait([&] { return r.pc->state() == PlayState::Playing; }));
++    CHECK_EQ(r.log->loaded_height.load(), 360);
++    CHECK_EQ(r.pc->snapshot().format.video->height, 360);
++    CHECK(r.source->seeks.load() > seeks);  // back to where it was
++    // Following sizes mid-stream without a stated bound: only a larger picture than loaded reloads.
++    r.log->adaptive_resolution = true;
++    loads = r.log->loads.load();
++    r.pc->set_video_rendition(1);
++    REQUIRE(r.wait([&] { return r.pc->snapshot().video_rendition_pinned == 1 && r.log->loads.load() == loads + 1; }));
++    REQUIRE(r.wait([&] { return r.pc->state() == PlayState::Playing; }));
++    CHECK_EQ(r.log->loaded_height.load(), 720);
++    r.pc->set_video_rendition(0);
++    REQUIRE(r.wait([&] { return r.pc->snapshot().video_rendition_pinned == 0; }));
++    std::this_thread::sleep_for(100ms);
++    CHECK_EQ(r.log->loads.load(), loads + 1);
++    CHECK(r.pc->stop());
++}
++
++TEST("controller: a rendition the speed would feed past 60 fps is refused; a new open starts on automatic") {
++    Rig r(with_renditions(), true);
++    r.log->adaptive_resolution = true;
++    r.log->limit_w = 1920;
++    r.log->limit_h = 1080;
++    r.pc->open("x");
++    REQUIRE(r.wait([&] { return r.log->video.load() > 10 && r.pc->state() == PlayState::Playing; }));
++    r.pc->set_speed(1.5);
++    REQUIRE(r.wait([&] { return r.pc->snapshot().speed == 1.5 && r.pc->state() == PlayState::Playing; }));
++    r.pc->set_video_rendition(2);  // 50 fps x 1.5
++    std::this_thread::sleep_for(150ms);
++    CHECK_EQ(r.pc->snapshot().video_rendition_pinned, -1);
++    CHECK_EQ(r.source->pinned.load(), -1);
++    r.pc->set_video_rendition(1);
++    REQUIRE(r.wait([&] { return r.pc->snapshot().video_rendition_pinned == 1; }));
++    r.pc->open("y");
++    REQUIRE(r.wait([&] { return r.pc->state() == PlayState::Playing && r.log->loaded_speed_milli.load() == 1000; }));
++    CHECK_EQ(r.pc->snapshot().video_rendition_pinned, -1);
++    CHECK_EQ(r.source->pinned.load(), -1);
++    CHECK(r.pc->stop());
++}
+\ No newline at end of file
+diff --git a/tests/unit/test_starfish.cpp b/tests/unit/test_starfish.cpp
+index 3bd3b2a..857b6e9 100644
+--- a/tests/unit/test_starfish.cpp
++++ b/tests/unit/test_starfish.cpp
+@@ -162,6 +162,30 @@ TEST("starfish: the TV's decoder size bounds the envelope; E-AC-3 declares ac3Pl
+     CHECK(!has(StarfishBackend::build_load_payload(l), "ac3PlusInfo"));
+ }
+ 
++TEST("starfish: the adaptive envelope a Load declares, for a rendition switch to stay within") {
++    StarfishLoad l;
++    l.video = CodecId::H264;
++    l.width = 1280;
++    l.height = 720;
++    l.frame_rate = 25;
++    int w = 0, h = 0;
++    CHECK(StarfishBackend::load_envelope(l, &w, &h));
++    CHECK_EQ(w, 1920);  // H.264 that fits FHD: a 4K rendition needs another Load
++    CHECK_EQ(h, 1080);
++    l.width = 3840;
++    l.height = 2160;
++    CHECK(StarfishBackend::load_envelope(l, &w, &h));
++    CHECK_EQ(w, 3840);
++    l.video = CodecId::Hevc;
++    l.width = 640;
++    l.height = 360;
++    CHECK(StarfishBackend::load_envelope(l, &w, &h));
++    CHECK_EQ(h, 2160);
++    l.frame_rate = 0;  // no adaptiveResolution in the Load
++    CHECK(!StarfishBackend::load_envelope(l, &w, &h));
++    CHECK(!has(StarfishBackend::build_load_payload(l), "adaptiveResolution"));
++}
++
+ TEST("starfish: setHdrInfo payload from container HDR10 metadata, in SEI units and G,B,R order") {
+     VideoColour c;
+     CHECK(StarfishBackend::build_hdr_payload(c).empty());  // SDR
+-- 
+2.43.0
+

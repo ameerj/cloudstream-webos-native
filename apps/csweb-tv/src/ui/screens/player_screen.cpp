@@ -4,8 +4,10 @@
 #include "core/guard.hpp"
 #include "core/http_url.hpp"
 #include "core/redact.hpp"
+#include "player/expected_runtime.hpp"
 #include "player/link_priority.hpp"
 #include "player/media_factory.hpp"
+#include "player/quality_choice.hpp"
 #include "settings/preferences.hpp"
 #include "settings/proxy_rules.hpp"
 #include "ui/theme/theme.hpp"
@@ -15,6 +17,7 @@
 #include "ui/widgets/pill_button.hpp"
 #include "ui/widgets/seek_bar.hpp"
 #include "ui/widgets/sheet_row.hpp"
+#include "ui/widgets/subtitle_appearance.hpp"
 
 #include "wnk/log.hpp"
 #include "wnk/ui/forms.hpp"
@@ -23,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <optional>
 #include <strings.h>
 #include <utility>
 
@@ -38,6 +42,8 @@ namespace {
 // The control bar hides this long after the last key press or the start of playback.
 constexpr double kControlsHideMs = 4000;
 constexpr double kUpNextMs = 8000;  // the card before the next episode starts by itself
+// The panel shown as playback starts from the loading screen closes this long after the first frame.
+constexpr double kCloseAfterStartMs = 1500;
 constexpr const char *kCat = "csweb";
 
 std::string clock_text(int64_t us) {
@@ -60,12 +66,6 @@ std::string host_of(const std::string &url) {
     std::string host = url.substr(start + 3, end == std::string::npos ? std::string::npos : end - start - 3);
     if (const size_t at = host.rfind('@'); at != std::string::npos) host.erase(0, at + 1);
     return host;
-}
-
-std::string track_name(const TrackInfo &t) {
-    std::string name = !t.title.empty() ? t.title : !t.language.empty() && t.language != "und" ? t.language : "Track " + std::to_string(t.index);
-    if (!t.codec_label.empty()) name += " (" + t.codec_label + ")";
-    return name;
 }
 
 constexpr float kTopTextW = 1300;  // clear of the quality tags
@@ -134,7 +134,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     progress_->name = "player.seekbar";
     progress_->set_width(Dim::fill());
 
-    auto &buttons = bottom_->add<wnk::ui::Row>(10);
+    auto &buttons = bottom_->add<wnk::ui::Row>(6);
     buttons.set_width(Dim::fill());
     // A plain icon or word starts at the margin, not its focus shape.
     buttons.set_padding({-26, 0, -30, 0});
@@ -146,7 +146,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         b.set_align(Align::Start, Align::Center);
         return b;
     };
-    constexpr float kH = 80, kToolH = 72;
+    constexpr float kH = 72, kToolH = 60;
     icon("replay", "Back", PillButton::Style::Ghost, kH, [this](Ui &) {
         if (controller_) controller_->seek_relative(-seek_us(false));
     });
@@ -173,9 +173,11 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         b.set_align(Align::End, Align::Center);
         return b;
     };
-    tool("Sources", "link", "player.sources", [this](Ui &ui) { open_sources(ui); });
-    tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_subtitles(ui); });
-    tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_tracks(ui); });
+    tool("Sources", "link", "player.sources", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Sources); });
+    tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Subtitles); });
+    tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Tracks); });
+    speed_btn_ = &tool("", "speed", "player.speed", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Speed); });
+    speed_btn_->accessible_label = "Speed";
     tool("Resize", "aspect", "player.resize", [this](Ui &ui) { next_resize(ui); });
     // isThereEpisodes: more than one episode in the list.
     tool("Episodes", "episodes", "player.episodes", [this](Ui &ui) { open_episodes(ui); }).set_visible(target_.episodes.size() > 1);
@@ -192,8 +194,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         const int track = controller_->subtitle_track();
         return track < 0 ? SubtitleView::Cues{} : controller_->subtitle_store().active(track, at);
     });
-    const long long size = s_.settings->get_int(settings::kSubtitleSize, 100);
-    subs_view_->set_text_scale(0.055f * static_cast<float>(size > 0 && size <= 300 ? size : 100) / 100.0f);
+    apply_subtitle_appearance(*subs_view_, *s_.settings);
     subs_view_->set_text_style(s_.settings->get_bool(settings::kSubtitleBox, false) ? SubtitleView::TextStyle::Box
                                                                                       : SubtitleView::TextStyle::Outline);
 
@@ -220,7 +221,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     art.set_poster_top(265);  // in the middle of the screen
     art.set_art({}, target_.poster_url);
     auto &loading = loading_view_->add<Column>(14);
-    loading.set_width(Dim::fixed(theme::kSafeX + 1000)).set_height(Dim::fill());
+    loading.set_width(Dim::fixed(1920 - PlayerPanel::kWidth - 40)).set_height(Dim::fill());
     loading.set_padding({theme::kSafeX, 0, 0, 0});
     loading.set_justify(Align::Center);
     loading.add<Label>(target_.title, TextRole::Title).set_font_size(theme::kDisplay).set_bold(true).set_max_lines(2);
@@ -238,9 +239,18 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     skip_ = &skip_row.add<PillButton>("Skip loading", "skip", PillButton::Style::Primary, [this](Ui &ui) { start_best(ui); }, theme::kPillH);
     skip_->name = "player.skip";
     skip_->set_visible(false);
+
+    // The side panel, over everything else (the fork's SourcePanel).
+    panel_ = &add<PlayerPanel>([this](Ui &ui, const std::string &key) { panel_choice(ui, key); },
+                               [this](Ui &ui, PlayerPanel::Tab tab) { panel_->show(ui, tab, panel_page(tab), false); },
+                               [this](Ui &ui) { close_panel(ui, true); });
 }
 
 PlayerScreen::~PlayerScreen() {
+    subtitle_download_.cancel();
+    probes_.cancel();
+    if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
+    runtime_cancel_.cancel();
     save_position();
     stop_playback();
 }
@@ -262,6 +272,14 @@ bool PlayerScreen::on_back(Ui &ui) {
         hide_up_next(ui);
         return true;
     }
+    // Back closes the panel, and only the panel.
+    if (panel_->shown() && panel_->tabs_shown()) {
+        close_panel(ui, true);
+        return true;
+    }
+    probes_.cancel();
+    if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
+    runtime_cancel_.cancel();
     save_position();
     stop_playback();
     return false;
@@ -269,6 +287,7 @@ bool PlayerScreen::on_back(Ui &ui) {
 
 void PlayerScreen::begin() {
     begun_ = true;
+    look_up_runtime();
     links_ = std::move(target_.links);
     const int chosen = std::exchange(target_.link, -1);
     target_.links.clear();  // this one's, as the search is, not the next episode's (target_ is copied for it)
@@ -296,7 +315,9 @@ void PlayerScreen::search_changed(bool tell) {
         WNK_LOGD(kCat, "link: %s %s %s from %s", l.name.c_str(), runtime::quality_label(l.quality).c_str(),
                  l.link_type.c_str(), host_of(l.url).c_str());
     }
+    const bool new_files = subtitles_taken_ < search_->subtitles().size();
     for (; subtitles_taken_ < search_->subtitles().size(); subtitles_taken_++) subtitles_.push_back(search_->subtitles()[subtitles_taken_]);
+    if (new_files && playback_start_ms_ > 0) auto_select_subtitles();
     if (more) links_changed();
     if (links_.empty() && !search_->check().empty()) loading_text_->set_text(search_->check());
     if (!search_->done()) return;
@@ -312,39 +333,250 @@ void PlayerScreen::search_changed(bool tell) {
     }
 }
 
+void PlayerScreen::look_up_runtime() {
+    if (const int64_t ms = player::plugin_runtime_ms(target_.runtime_min); ms > 0) {
+        expected_ms_ = ms;
+        WNK_LOGI(kCat, "runtime: expected %s (from the plugin)", player::duration_label(ms).c_str());
+        return;
+    }
+    if (!s_.expected_runtime || !player::tmdb_type(target_.show.type)) {
+        WNK_LOGI(kCat, "runtime: none from the plugin, not looked up (%s)",
+                 s_.expected_runtime ? target_.show.type.c_str() : "no network");
+        return;
+    }
+    player::RuntimeQuery q;
+    q.movie = target_.movie;
+    q.ids = player::ids_in_data(target_.data);
+    q.title = target_.title;
+    q.year = target_.show.year;
+    q.season = target_.season;
+    q.episode = target_.episode;
+    WNK_LOGI(kCat, "runtime: none from the plugin, asking TMDB (%s, tmdb %s, imdb %s, year %d)", q.movie ? "movie" : "episode",
+             q.ids.tmdb.empty() ? "-" : q.ids.tmdb.c_str(), q.ids.imdb.empty() ? "-" : q.ids.imdb.c_str(), q.year);
+    runtime_pending_ = true;
+    s_.expected_runtime->look_up(q, runtime_cancel_.token(), life_.weak(), [this](int64_t ms, const std::string &how) {
+        runtime_pending_ = false;
+        if (ms > 0) expected_ms_ = ms;
+        sources_dirty_ = true;
+        const std::string what = ms > 0 ? "expected " + player::duration_label(ms) : std::string("unknown");
+        WNK_LOGI(kCat, "runtime: %s from TMDB %s", what.c_str(), how.c_str());
+    });
+}
+
 void PlayerScreen::links_changed() {
-    size_t usable = 0;
     bool auto_skip = false;
     const auto prefs = link_preferences(s_);
     for (const auto &l : links_) {
-        if (!player::playable(l)) continue;
-        ++usable;
-        if (player::link_priority(l, prefs) >= player::kAutoSkipPriority) auto_skip = true;
+        if (player::playable(l) && player::link_priority(l, prefs) >= player::kAutoSkipPriority) auto_skip = true;
     }
-    loading_text_->set_text(links_.empty() ? "Finding links…" : "Finding links… " + std::to_string(links_.size()) + " found");
-    if (usable > 0 && !started_) {
-        const bool was_hidden = !skip_->visible();
-        skip_->set_text("Skip loading (" + std::to_string(usable) + ")");
-        skip_->set_visible(true);
-        if (was_hidden) {
-            if (Ui *u = this->ui()) u->focus(skip_);
-        }
+    if (!started_ && start_wait_until_ms_ == 0) {
+        loading_text_->set_text(links_.empty() ? "Finding links…" : "Finding links… " + std::to_string(links_.size()) + " found");
     }
+    schedule_probes();
+    update_skip();
+    sources_dirty_ = true;
     if (!started_ && auto_skip) {
         if (Ui *u = this->ui()) start_best(*u);
     }
 }
 
+void PlayerScreen::update_skip() {
+    // The links Skip loading may start: not failed, not of another length (GeneratorPlayer counts usableLinks).
+    const size_t usable = link_choice().usable().size();
+    if (usable == 0 || started_) return;
+    const bool was_hidden = !skip_->visible();
+    skip_->set_text("Skip loading (" + std::to_string(usable) + ")");
+    skip_->set_visible(true);
+    if (was_hidden) {
+        // Not away from a source the viewer is looking at in the panel beside.
+        Ui *u = this->ui();
+        if (u && !(u->focused() != nullptr && panel_->is_ancestor_of(u->focused()))) u->focus(skip_);
+    }
+}
+
+player::LinkChoice PlayerScreen::link_choice() const {
+    std::vector<player::LinkState> states(links_.size());
+    for (size_t i = 0; i < links_.size(); i++) {
+        const player::LinkProbe &p = probes_.at(i);
+        states[i].usable = player::playable(links_[i]) && !errored_.count(i);
+        states[i].duration_ms = p.duration_ms;
+        states[i].pending = player::probeable(links_[i]) && !p.finished();
+        states[i].last_resort = player::is_last_resort(links_[i]);
+        states[i].timed_out = p.timed_out;
+        states[i].opened = p.state == player::LinkProbe::State::Done;
+    }
+    player::ChoiceOptions o;
+    o.hide_wrong = settings::hide_wrong_duration_sources(*s_.settings);
+    o.check_durations = o.hide_wrong || settings::auto_start_matching_source(*s_.settings);
+    o.expected_ms = expected_ms_;
+    o.expected_pending = runtime_pending_;
+    return player::LinkChoice(std::move(states), player::sort_links(links_, link_preferences(s_)), o);
+}
+
 void PlayerScreen::start_best(Ui &ui) {
-    if (started_) return;
+    if (started_ || start_wait_until_ms_ > 0) return;
+    const player::LinkChoice choice = link_choice();
+    // GeneratorPlayer.awaitTopLinkDurations: a few seconds for the lengths of better ranked links,
+    // so one is not passed over (or picked) blindly.
+    const auto waiting = choice.worth_waiting_for();
+    if (!waiting.empty()) {
+        start_wait_until_ms_ = ui.now_ms() + player::kStartWaitMs;
+        WNK_LOGI(kCat, "start: waiting up to %.0f s for the lengths of %zu links", player::kStartWaitMs / 1000, waiting.size());
+        loading_text_->set_text("Checking which sources play the right video…");
+        return;
+    }
+    pick_start(ui, choice);
+}
+
+void PlayerScreen::pick_start(Ui &ui, const player::LinkChoice &choice) {
+    start_wait_until_ms_ = 0;
+    const auto pick = choice.start();
+    if (!pick) {
+        if (!loading_) no_links(links_.empty() ? "No links found" : "No playable links found");
+        else loading_text_->set_text("Finding links… " + std::to_string(links_.size()) + " found");
+        return;
+    }
+    start_pick(ui, choice, *pick);
+}
+
+void PlayerScreen::start_pick(Ui &ui, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) {
+    start_wait_until_ms_ = 0;
+    started_ = true;
+    auto_picked_ = true;
+    wrong_switches_ = 0;
+    log_pick("start", choice, pick);
+    play_link(ui, pick.index);
+}
+
+void PlayerScreen::log_pick(const char *what, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) const {
+    auto length = [this](size_t i) {
+        const std::string d = player::duration_label(probes_.at(i).duration_ms);
+        return d.empty() ? std::string("unknown") : d;
+    };
+    std::string passed, last_resort;
+    bool before_pick = true;
     for (size_t i : player::sort_links(links_, link_preferences(s_))) {
-        if (player::playable(links_[i]) && !errored_.count(i)) {
-            started_ = true;
-            play_link(ui, i);
+        if (i == pick.index) before_pick = false;
+        if (i == pick.index || !player::playable(links_[i]) || (i == current_ && std::string(what) == "next")) continue;
+        // Last-resort links rank last (source priority -10) and are left out while another is usable.
+        if (player::is_last_resort(links_[i]) && !errored_.count(i)) {
+            last_resort += (last_resort.empty() ? "" : ", ") + std::to_string(i) + " " + links_[i].name;
+            continue;
+        }
+        if (!before_pick) continue;
+        std::string why = errored_.count(i) ? "failed"
+                          : choice.differs(i) ? "different video, " + length(i)
+                                              : "length " + length(i);
+        passed += (passed.empty() ? "" : ", ") + std::to_string(i) + " " + links_[i].name + " (" + why + ")";
+    }
+    if (player::is_last_resort(links_[pick.index])) passed += std::string(passed.empty() ? "" : ", ") + "nothing but last resorts left";
+    const std::string ref = choice.reference_ms() > 0 ? player::duration_label(choice.reference_ms()) : "none";
+    WNK_LOGI(kCat, "%s: link %zu %s (%s; length %s, reference %s)%s%s%s%s", what, pick.index, links_[pick.index].name.c_str(),
+             player::why_text(pick.why), length(pick.index).c_str(), ref.c_str(), passed.empty() ? "" : "; passed over: ",
+             passed.c_str(), last_resort.empty() ? "" : "; last resort, not picked: ", last_resort.c_str());
+}
+
+void PlayerScreen::check_sources(Ui &ui) {
+    if (!sources_dirty_) return;
+    sources_dirty_ = false;
+    const player::LinkChoice choice = link_choice();
+    if (choice.reference_ms() != logged_reference_ms_) {
+        logged_reference_ms_ = choice.reference_ms();
+        if (logged_reference_ms_ > 0) {
+            const std::string expected = expected_ms_ > 0 ? player::duration_label(expected_ms_) : std::string("unknown");
+            WNK_LOGI(kCat, "sources: lengths are compared with %s (%s; expected %s)", player::duration_label(logged_reference_ms_).c_str(),
+                     logged_reference_ms_ == expected_ms_ ? "the expected runtime" : "what most sources agree on",
+                     expected.c_str());
+        }
+    }
+    const std::vector<size_t> hidden_now = choice.hidden();
+    const std::set<size_t> hidden(hidden_now.begin(), hidden_now.end());
+    for (size_t i : hidden) {
+        if (logged_hidden_.count(i)) continue;
+        WNK_LOGI(kCat, "sources: hiding link %zu %s: %s long, not %s (Different video)", i, links_[i].name.c_str(),
+                 player::duration_label(probes_.at(i).duration_ms).c_str(), player::duration_label(choice.reference_ms()).c_str());
+    }
+    for (size_t i : logged_hidden_) {
+        if (!hidden.count(i)) WNK_LOGI(kCat, "sources: link %zu %s shown again", i, links_[i].name.c_str());
+    }
+    logged_hidden_ = hidden;
+    update_skip();
+
+    // GeneratorPlayer.autoSkipLoadingIfVerified: a link's video could be read and has the right
+    // length (or, with no length to compare with, could be read at all), so neither the remaining
+    // links nor the lengths of better ranked ones are waited for (as if Skip loading had been pressed
+    // on it). Also ends a wait for lengths that Skip loading or the end of loading began.
+    if (!started_ && settings::auto_start_matching_source(*s_.settings)) {
+        if (const auto pick = choice.auto_start_pick()) {
+            if (pick->why == player::LinkChoice::Why::Fits) {
+                WNK_LOGI(kCat, "auto start: link %zu is %s long as expected, not waiting for the other links (%zu found)",
+                         pick->index, player::duration_label(choice.reference_ms()).c_str(), links_.size());
+            } else {
+                WNK_LOGI(kCat, "auto start: link %zu could be read and there is no runtime to check it against, "
+                         "not waiting for the other links (%zu found)", pick->index, links_.size());
+            }
+            start_pick(ui, choice, *pick);
             return;
         }
     }
-    if (!loading_) no_links(links_.empty() ? "No links found" : "No playable links found");
+    // A link's length could not be read in time (a slow server) and nothing else is being measured:
+    // its length is unknown, and the remaining links (minutes, for some plugins) are not waited for.
+    if (!started_ && loading_ && start_wait_until_ms_ == 0 && settings::auto_start_matching_source(*s_.settings)) {
+        if (const auto slow = choice.unknown_length_start()) {
+            WNK_LOGI(kCat, "auto start: the length of link %zu %s could not be read in time and no other link fits; "
+                     "not waiting for the other links (%zu found)", *slow, links_[*slow].name.c_str(), links_.size());
+            start_best(ui);
+            return;
+        }
+    }
+
+    // GeneratorPlayer.switchAwayFromWrongDuration: only a link the player picked, at most twice.
+    if (!auto_picked_ || !started_ || up_next_ || current_ >= links_.size() || wrong_switches_ >= player::kMaxWrongDurationSwitches) return;
+    const auto replacement = choice.replacement_for(current_);
+    if (!replacement) return;
+    wrong_switches_++;
+    const std::string name = links_[current_].name.empty() ? links_[current_].source : links_[current_].name;
+    const std::string length = player::duration_label(probes_.at(current_).duration_ms);
+    const std::string ref = player::duration_label(choice.reference_ms());
+    WNK_LOGI(kCat, "switch: link %zu %s is %s long, not %s: switching to link %zu %s", current_, name.c_str(), length.c_str(),
+             ref.c_str(), *replacement, links_[*replacement].name.c_str());
+    ui.toast(name + " is " + length + " long, expected " + ref + ". Switched source.", 4000);
+    // Not the same video: from where the episode resumed, not where the wrong one was.
+    resumed_ = false;
+    play_link(ui, *replacement);
+}
+
+bool PlayerScreen::watch_start(Ui &ui, const PlaybackSnapshot &s) {
+    if (link_started_ || link_opened_ms_ == 0) return false;
+    // Started: the position moved on while playing (the first frames were shown), or the viewer paused.
+    if (s.state == PlayState::Playing && !s.buffering && s.position_us != kNoTime) {
+        if (link_progress_from_us_ == kNoTime) link_progress_from_us_ = s.position_us;
+        else if (s.position_us - link_progress_from_us_ >= 1000000) link_started_ = true;
+    } else if (s.state == PlayState::Paused || s.state == PlayState::Ended) {
+        link_started_ = true;
+    } else if (s.state == PlayState::Seeking) {
+        link_progress_from_us_ = kNoTime;  // the resume seek moves the position
+    }
+    if (link_started_) {
+        WNK_LOGI(kCat, "player: link %zu playing %.1f s after it was opened", current_, (ui.now_ms() - link_opened_ms_) / 1000);
+        return false;
+    }
+    // GeneratorPlayer.watchPlaybackStart: only a link the player picked, only with auto start.
+    if (!auto_picked_ || !settings::auto_start_matching_source(*s_.settings)) return false;
+    if (ui.now_ms() - link_opened_ms_ < player::kPlaybackStartTimeoutMs) return false;
+    link_opened_ms_ = 0;
+    const std::string name = current_ < links_.size() ? links_[current_].name : std::string();
+    if (!link_choice().next_after(current_)) {
+        WNK_LOGI(kCat, "watchdog: link %zu %s has not started in %.0f s (%s); no other link to try", current_, name.c_str(),
+                 player::kPlaybackStartTimeoutMs / 1000, play_state_name(s.state));
+        return false;
+    }
+    WNK_LOGI(kCat, "watchdog: link %zu %s has not started in %.0f s (%s): trying the next link", current_, name.c_str(),
+             player::kPlaybackStartTimeoutMs / 1000, play_state_name(s.state));
+    ui.toast("This source did not start; trying the next one.", 3000);
+    errored_.insert(current_);
+    next_mirror(ui);
+    return true;
 }
 
 void PlayerScreen::no_links(const std::string &why, bool link_hints) {
@@ -363,6 +595,7 @@ void PlayerScreen::no_links(const std::string &why, bool link_hints) {
 void PlayerScreen::stop_playback() {
     torrent_cancel_.cancel();
     proxy_cancel_.cancel();
+    ended_pending_ = next_pending_ = retry_pending_ = false;
     if (controller_) {
         controller_->stop();
         controller_.reset();
@@ -374,15 +607,25 @@ void PlayerScreen::stop_playback() {
 }
 
 void PlayerScreen::play_link(Ui &ui, size_t index) {
+    const bool first = current_ == SIZE_MAX;
     stop_playback();
+    sources_dirty_ = true;
     if (index != proxy_retry_index_) {
         proxy_retry_index_ = index;
         proxy_retries_ = 0;
     }
-    if (index != current_) quality_ = {};  // a track override belongs to one stream
     current_ = index;
+    skip_->set_visible(false);
     playback_start_ms_ = 0;
+    first_frame_ms_ = 0;
     populate_quality_badges(links_[index], nullptr);
+    // The first link, from the loading screen: the panel shows it starting over the video and closes
+    // once it plays (the fork's showStartingPanel).
+    if (first) {
+        panel_return_ = pause_;
+        panel_->show(ui, PlayerPanel::Tab::Sources, panel_page(PlayerPanel::Tab::Sources), true);
+        close_after_start_ = true;
+    }
     if (player::is_torrent(links_[index])) {
         begin_torrent(ui, index);
         return;
@@ -488,51 +731,79 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     proxy_country_ = country;
     torrent_hash_.clear();
     torrent_info_->set_visible(false);
+    link_opened_ms_ = ui.now_ms();
+    link_started_ = false;
+    link_progress_from_us_ = kNoTime;
     WNK_LOGI(kCat, "playing link %zu: %s %s (%s)", current_, link.name.c_str(), runtime::quality_label(link.quality).c_str(),
              player::is_adaptive(link) ? "adaptive" : "ffmpeg");
     tracks_.clear();
-    variants_.clear();
     loading_view_->set_visible(false);
     bar_->set_visible(true);
     source_ = link_source(link);
     ui.set_clear_color(wnk::render::kTransparent);
-    std::shared_ptr<wnk::net::HttpTransport> http = s_.player_http ? s_.player_http : s_.ctx->http();
     if (!proxy.empty()) {
         WNK_LOGI(kCat, "link %zu through %s proxy %s", current_, country.empty() ? "a personal" : country.c_str(),
                  net::proxy_label(proxy).c_str());
-        http = std::make_shared<net::ProxiedTransport>(http, proxy);
     }
-    controller_ = std::make_unique<PlaybackController>(player::make_source(link, http, s_.device,
-                                                                           settings::preferred_max_height(*s_.settings),
-                                                                           quality_, settings::prefer_dolby_vision(*s_.settings)),
-                                                       player::make_backend(s_.device),
-                                                       s_.ctx->dispatcher(), PlaybackOptions{});
+    // The speed chosen last plays on (FullScreenPlayer applies DataStoreHelper.playBackSpeed to each video).
+    PlaybackOptions options;
+    options.speed = settings::playback_speed(*s_.settings);
+    speed_asked_ = 0;
+    speed_refusal_shown_ = 0;
+    // The link's probe opened it already, or is opening it: that open is the player's (probed_source).
+    std::shared_ptr<player::ProbeOpening> opening;
+    if (link.audio_tracks.empty()) opening = probes_.take_opening(current_, proxy);
+    if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
+    std::unique_ptr<MediaSource> source;
+    if (opening) {
+        WNK_LOGI(kCat, "link %zu: %s", current_, opening->finished() ? "opened by its probe already" : "taking over its probe's open");
+        source = std::make_unique<player::ProbedSource>(std::move(opening));
+    } else {
+        source = player::make_source(link, link_transport(proxy), s_.device, settings::preferred_max_height(*s_.settings),
+                                     {}, settings::prefer_dolby_vision(*s_.settings));
+    }
+    controller_ = std::make_unique<PlaybackController>(std::move(source), player::make_backend(s_.device),
+                                                       s_.ctx->dispatcher(), options);
+    if (!country.empty()) schedule_probes();  // a free proxy is now available for the other links
     controller_->set_state_callback(core::guarded(life_.weak(), [this](PlayState from, PlayState to, const PlaybackSnapshot &snap) {
         const std::string error = core::redact_queries(snap.error);
         WNK_LOGI(kCat, "player %s -> %s%s%s", play_state_name(from), play_state_name(to), error.empty() ? "" : ": ",
                  error.c_str());
         if (to == PlayState::Ready) {
             if (playback_start_ms_ == 0 && this->ui()) playback_start_ms_ = this->ui()->now_ms();
-            if (current_ < links_.size()) populate_quality_badges(links_[current_], &snap);
             video_aspect_ = snap.format.video ? display_aspect_ratio(*snap.format.video) : 0;
             place_video();
-            variants_ = snap.info.video_variants;
-            if (reopen_at_us_ != kNoTime) {
-                // Opened again for another quality: continue there (a live stream rejoins its edge).
-                if (snap.info.duration_us != kNoTime) controller_->seek(reopen_at_us_);
-                reopen_at_us_ = kNoTime;
+            if (current_ < links_.size()) {
+                populate_quality_badges(links_[current_], &snap);
+                // The player knows the real length: it stands in for a probe that could not tell.
+                const TrackInfo *video = snap.info.best(TrackType::Video);
+                const int w = snap.format.video ? snap.format.video->width : video ? video->width : 0;
+                const int h = snap.format.video ? snap.format.video->height : video ? video->height : 0;
+                const int64_t d = snap.info.duration_us != kNoTime && snap.info.duration_us > 0 ? snap.info.duration_us / 1000 : 0;
+                probes_.learn(current_, d, w, h);
+                sources_dirty_ = true;
             }
-            // GeneratorPlayer.getPos: continue where the viewer stopped (not past 95 %).
-            if (!resumed_) {
+            // GeneratorPlayer.getPos: continue where the viewer stopped (not past 95 %). A link
+            // switched to for its length starts there too, not where the wrong video was; one the
+            // viewer switched to goes on from where the other was (the fork's SourcePanel).
+            if (switch_at_us_ != kNoTime) {
+                const int64_t at = std::exchange(switch_at_us_, kNoTime);
                 resumed_ = true;
-                const int64_t start = s_.library->get().start_position_ms(target_.provider, target_.data);
+                if (snap.info.duration_us != kNoTime) {
+                    WNK_LOGI(kCat, "player: going on at %lld s on the source switched to", static_cast<long long>(at / 1000000));
+                    controller_->seek(at);
+                }
+            } else if (!resumed_) {
+                resumed_ = true;
+                if (episode_start_ms_ < 0) episode_start_ms_ = s_.library->get().start_position_ms(target_.provider, target_.data);
+                const int64_t start = episode_start_ms_;
                 if (start > 0) {
                     WNK_LOGI(kCat, "player: resuming at %lld s", static_cast<long long>(start / 1000));
                     controller_->seek(start * 1000);
                 }
             }
             tracks_ = snap.info.tracks;
-            if (external_sub_ < 0) {
+            if (!subtitles_off_ && external_sub_ < 0) {
                 for (const TrackInfo &t : tracks_) {
                     if (t.type == TrackType::Subtitle && t.subtitle != SubtitleKind::None && t.is_default) {
                         controller_->set_subtitle_track(t.index);
@@ -573,6 +844,74 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     show_controls();
 }
 
+std::shared_ptr<wnk::net::HttpTransport> PlayerScreen::link_transport(const std::string &proxy) const {
+    std::shared_ptr<wnk::net::HttpTransport> http = s_.player_http ? s_.player_http : s_.ctx->http();
+    if (!proxy.empty() && http) http = std::make_shared<net::ProxiedTransport>(http, proxy);
+    return http;
+}
+
+void PlayerScreen::schedule_probes() {
+    if (!s_.prober) return;
+    const double now = ui() ? ui()->now_ms() : 0;
+    // A link whose provider goes through a free proxy waits until the player has found one.
+    auto proxy_for = [this](const runtime::Link &link, bool *ready) {
+        const settings::ProxyRule rule = proxy_rule(link);
+        *ready = true;
+        if (rule.type == settings::ProxyRule::Type::Personal) return rule.url;
+        if (rule.type != settings::ProxyRule::Type::Free || !s_.proxy) return std::string();
+        const std::string proxy = s_.proxy->current(rule.country);
+        *ready = !proxy.empty();
+        return proxy;
+    };
+    probes_.schedule(
+        player::sort_links(links_, link_preferences(s_)), links_.size(),
+        [this, proxy_for](size_t i) {
+            if (i == current_ && controller_) return false;  // the player itself will report this one
+            bool ready = false;
+            proxy_for(links_[i], &ready);
+            return ready || !player::probeable(links_[i]);
+        },
+        [this, proxy_for](size_t i, const wnk::async::CancellationToken &token) -> std::string {
+            const runtime::Link &link = links_[i];
+            if (!player::probeable(link)) return player::is_torrent(link) ? "a torrent" : "cannot play";
+            bool ready = false;
+            const std::string proxy = proxy_for(link, &ready);
+            player::ProbeJob job{link, link_transport(proxy), s_.device, settings::preferred_max_height(*s_.settings), {}};
+            if (!job.http) return "no network";
+            // The source is left open for the player to take over if it plays this link (probed_source).
+            runtime::Link video = link;
+            video.audio_tracks.clear();
+            job.opening = std::make_shared<player::ProbeOpening>(
+                std::shared_ptr<MediaSource>(player::make_source(video, job.http, job.device, job.max_height,
+                                                                {}, settings::prefer_dolby_vision(*s_.settings))), link.url, proxy);
+            probes_.hold_opening(i, job.opening);
+            const bool started = s_.prober->probe(std::move(job), token, life_.weak(), [this, i](player::LinkProbe p) {
+                probe_done(i, std::move(p));
+            });
+            return started ? std::string() : std::string("the prober has stopped");
+        },
+        now);
+}
+
+void PlayerScreen::probe_done(size_t index, player::LinkProbe probe) {
+    if (index >= links_.size()) return;
+    WNK_LOGI(kCat, "probe: link %zu %s (%s): %s", index, links_[index].name.c_str(), host_of(links_[index].url).c_str(),
+             player::probe_log_text(probe).c_str());
+    probes_.finish(index, std::move(probe));
+    keep_probe_openings();
+    sources_dirty_ = true;
+    schedule_probes();
+}
+
+void PlayerScreen::keep_probe_openings() {
+    // Only the source the player would start with stays open (it reads ahead); once playing, none.
+    size_t keep = links_.size();
+    if (!started_) {
+        if (const auto pick = link_choice().start()) keep = pick->index;
+    }
+    if (s_.prober) s_.prober->discard(probes_.drop_openings(keep));
+}
+
 void PlayerScreen::poll_torrent(Ui &ui) {
     // Every 2 s while the bar is up (CloudStream shows the torrent's state on its player too).
     if (torrent_hash_.empty() || !s_.torrent || torrent_polling_ || !bar_->visible()) return;
@@ -589,14 +928,12 @@ void PlayerScreen::poll_torrent(Ui &ui) {
 }
 
 void PlayerScreen::next_mirror(Ui &ui) {
-    // GeneratorPlayer.getNextLink: the next link after the current one in sorted order.
-    const auto order = player::sort_links(links_, link_preferences(s_));
-    auto it = std::find(order.begin(), order.end(), current_);
-    for (++it; it < order.end(); ++it) {
-        if (player::playable(links_[*it]) && !errored_.count(*it)) {
-            play_link(ui, *it);
-            return;
-        }
+    // GeneratorPlayer.getNextLink: of the links after the current one in sorted order, one that fits.
+    const player::LinkChoice choice = link_choice();
+    if (const auto next = choice.next_after(current_)) {
+        log_pick("next", choice, *next);
+        play_link(ui, next->index);
+        return;
     }
     no_links("No more links to try");
 }
@@ -666,24 +1003,53 @@ void PlayerScreen::populate_quality_badges(const runtime::Link &link, const wnk:
 }
 
 void PlayerScreen::show_controls() {
+    controls_dismissed_ = false;
     if (Ui *u = this->ui()) last_input_ms_ = u->now_ms();
 }
 
 bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
-    if (!controller_ || e.phase == Phase::Release || up_next_ != nullptr) return false;
-    const bool hidden = !controls_shown_;
-    // Down on the bar's bottom row hides it at once (issue #44).
-    if (!hidden && e.action == Action::Down && buttons_row_ != nullptr && ui.focused() != nullptr &&
-        buttons_row_->is_ancestor_of(ui.focused())) {
-        last_input_ms_ = ui.now_ms() - kControlsHideMs;
+    if (e.phase == Phase::Release || up_next_ != nullptr) return false;
+    // The remote's colour keys open the panel's tabs, in their order (red: Sources, the fork's S key),
+    // and close it again.
+    const auto tab = e.action == Action::Red      ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
+                     : e.action == Action::Green  ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Tracks)
+                     : e.action == Action::Yellow ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Subtitles)
+                     : e.action == Action::Blue   ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Speed)
+                                                  : std::nullopt;
+    if (tab && started_) {
+        if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == *tab) close_panel(ui, false);
+        else open_panel(ui, *tab);
         return true;
     }
-    show_controls();
+    // The loading screen: Right goes into the sources beside it, at the top of the list.
+    if (e.action == Action::Right && panel_->shown() && !panel_->tabs_shown() &&
+        !(ui.focused() != nullptr && panel_->is_ancestor_of(ui.focused())) && panel_->enter(ui)) {
+        return true;
+    }
+    if (!controller_) return false;
+    const bool panel = panel_->shown() && panel_->tabs_shown();
+    const bool hidden = !controls_shown_;
+    // Down on the bar's bottom row hides it at once (issue #44).
+    if (!panel && !hidden && e.action == Action::Down && buttons_row_ != nullptr && ui.focused() != nullptr &&
+        buttons_row_->is_ancestor_of(ui.focused())) {
+        last_input_ms_ = ui.now_ms() - kControlsHideMs;
+        controls_dismissed_ = true;
+        return true;
+    }
     // From the timeline to play/pause, not to whichever button is nearest the middle.
-    if (!hidden && e.action == Action::Down && ui.focused() == progress_) {
+    if (!panel && !hidden && e.action == Action::Down && ui.focused() == progress_) {
+        show_controls();
         ui.focus(pause_);
         return true;
     }
+    // Up on the progress bar, the top of the controls, closes them, also while paused (the bar is
+    // kept up then); the next key brings them back.
+    if (!panel && !hidden && e.action == Action::Up && ui.focused() == progress_) {
+        last_input_ms_ = ui.now_ms() - kControlsHideMs;
+        controls_dismissed_ = true;
+        return true;
+    }
+    if (!panel) show_controls();
     switch (e.action) {
         case Action::PlayPause:
             if (e.phase == Phase::Press) controller_->toggle_pause();
@@ -692,8 +1058,15 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
         case Action::Pause: controller_->pause(); return true;
         case Action::Rewind: controller_->seek_relative(-seek_us(hidden)); return true;
         case Action::FastForward: controller_->seek_relative(seek_us(hidden)); return true;
+        default: break;
+    }
+    // With the panel open the other keys are its own.
+    if (panel) return false;
+    switch (e.action) {
         case Action::Confirm:
-            if (!hidden) return false;
+            // OK on the progress bar (when not scrubbing, which OK ends) pauses or resumes, as with
+            // the bar hidden.
+            if (!hidden && ui.focused() != progress_) return false;
             if (e.phase == Phase::Press) controller_->toggle_pause();
             return true;
         case Action::Left:
@@ -715,6 +1088,13 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
 
 void PlayerScreen::update(Ui &ui, float dt) {
     Screen::update(ui, dt);
+    if (const auto expired = probes_.expire(ui.now_ms()); !expired.empty()) {
+        for (size_t i : expired) {
+            WNK_LOGI(kCat, "probe: link %zu %s: %s", i, links_[i].name.c_str(), player::probe_log_text(probes_.at(i)).c_str());
+        }
+        sources_dirty_ = true;
+        schedule_probes();
+    }
     if (held_pending_) {
         held_pending_ = false;
         next_pending_ = false;
@@ -730,7 +1110,8 @@ void PlayerScreen::update(Ui &ui, float dt) {
         retry_pending_ = false;
         if (current_ < links_.size()) play_link(ui, current_);
     }
-    if (ended_pending_) {
+    // Let a subtitle or episode dialog return focus before replacing the panel with the countdown.
+    if (ended_pending_ && !ui.top_dialog()) {
         ended_pending_ = false;
         if (duration_us_ != kNoTime) position_us_ = duration_us_;
         save_position();
@@ -739,10 +1120,37 @@ void PlayerScreen::update(Ui &ui, float dt) {
             show_up_next(ui);
         }
     }
+    if (start_wait_until_ms_ > 0 && !started_) {
+        const player::LinkChoice choice = link_choice();
+        if (ui.now_ms() >= start_wait_until_ms_ || choice.worth_waiting_for().empty()) pick_start(ui, choice);
+    }
+    check_sources(ui);
+    // While links load, the loading screen lists them beside it as they arrive (the fork's loading
+    // panel); OK on one plays it. Focus stays where it is unless there is nothing else to stand on.
+    if (!started_ && !links_.empty() && !panel_->shown()) {
+        const View *f = ui.focused();
+        panel_->show(ui, PlayerPanel::Tab::Sources, panel_page(PlayerPanel::Tab::Sources), f == nullptr || !is_ancestor_of(f), false);
+    }
+    // The panel follows what changed: links arriving, lengths read, the link starting.
+    if (panel_->shown()) panel_->set_page(ui, panel_page(panel_->tab()));
+    // Started from the loading screen: the panel closes a moment after the first frame, unless a key
+    // was pressed in it meanwhile.
+    if (close_after_start_) {
+        if (!panel_->shown() || !panel_->tabs_shown() || panel_->tab() != PlayerPanel::Tab::Sources || panel_->touched()) {
+            close_after_start_ = false;
+        } else if (first_frame_ms_ > 0 && ui.now_ms() - first_frame_ms_ >= kCloseAfterStartMs) {
+            close_after_start_ = false;
+            close_panel(ui, false);
+        }
+    }
     if (!controller_) return;
     const PlaybackSnapshot s = controller_->snapshot();
     position_us_ = s.position_us;
     if (s.duration_us > 0) duration_us_ = s.duration_us;
+    if (watch_start(ui, s) || !controller_) return;
+    if (first_frame_ms_ == 0 && s.state == PlayState::Playing && !s.buffering && s.position_us != kNoTime) {
+        first_frame_ms_ = ui.now_ms();
+    }
     if (s.state == PlayState::Playing) {
         if (playback_start_ms_ == 0) playback_start_ms_ = ui.now_ms();
         if (ui.now_ms() - last_save_ms_ > 10000) {
@@ -751,7 +1159,19 @@ void PlayerScreen::update(Ui &ui, float dt) {
         }
     }
     if (current_ < links_.size() && (detected_quality_.resolution.empty() || (s.format.video && s.format.video->width > 0))) {
-        populate_quality_badges(links_[current_], &s);
+        // An adaptive link's badge follows the rendition on screen, not the one the decoder was loaded with.
+        const VideoRendition *on_screen = nullptr;
+        for (const VideoRendition &r : s.video_renditions) {
+            if (r.playing && r.width > 0 && r.height > 0) on_screen = &r;
+        }
+        if (on_screen != nullptr && s.format.video) {
+            PlaybackSnapshot shown = s;
+            shown.format.video->width = on_screen->width;
+            shown.format.video->height = on_screen->height;
+            populate_quality_badges(links_[current_], &shown);
+        } else {
+            populate_quality_badges(links_[current_], &s);
+        }
     }
     const bool busy = s.state == PlayState::Opening || s.state == PlayState::Seeking || s.buffering;
     if (busy || s.state == PlayState::Playing) {
@@ -761,10 +1181,24 @@ void PlayerScreen::update(Ui &ui, float dt) {
     }
     spinner_->set_visible(busy);
     poll_torrent(ui);
+    // The speed in force, on the bar when it is not 1x; a speed this link cannot play at is told once.
+    const std::string speed_text = s.speed == 1.0 ? std::string() : settings::speed_label(s.speed);
+    if (speed_text != speed_text_) {
+        speed_text_ = speed_text;
+        speed_btn_->set_icon(speed_text.empty() ? "speed" : "");
+        speed_btn_->set_text(speed_text);
+    }
+    if (s.speed_refused != 0 && (s.speed_refused != speed_refusal_shown_ || s.speed_refused == speed_asked_)) {
+        speed_refusal_shown_ = s.speed_refused;
+        if (s.speed_refused == speed_asked_) speed_asked_ = 0;
+        ui.toast("Speed " + settings::speed_label(s.speed_refused) + " is not available for this link: " +
+                     s.speed_refused_why + ".", 4000);
+    }
+    if (speed_asked_ != 0 && std::abs(s.speed - speed_asked_) < 1e-6) speed_asked_ = 0;
     pause_->set_icon(s.state == PlayState::Paused ? "play" : "pause");
     const bool live = s.duration_us == kNoTime && (s.info.container == "dash" || s.info.container == "hls");
     progress_->set_times(s.position_us, s.duration_us);
-    info_->set_text(info_text(live));
+    info_->set_text(info_text(live, s.speed));
     // While scrubbing the time shows the target (Media3 updates exo_position on every scrub move).
     const int64_t at = progress_->shown_position();
     time_->set_text(live ? std::string("LIVE") : clock_text(at));
@@ -775,19 +1209,25 @@ void PlayerScreen::update(Ui &ui, float dt) {
     // The bar stays while paused, ended or failed, over a dialog and while scrubbing. Opening and
     // seeking do not hold it (the spinner shows those): with slow sources it stayed up for 20 s.
     // The countdown restarts when playback starts or resumes, not only on a key press (issue #44).
+    // It hides while the side panel is open.
     const bool playing = s.state == PlayState::Playing;
     if (playing && !was_playing_) last_input_ms_ = ui.now_ms();
     was_playing_ = playing;
-    const bool keep = s.state == PlayState::Paused || s.state == PlayState::Ended || s.state == PlayState::Error ||
-                      s.state == PlayState::Stopped || ui.top_dialog() != nullptr || progress_->scrubbing();
-    const bool visible = keep || ui.now_ms() - last_input_ms_ < kControlsHideMs;
+    const bool keep = !controls_dismissed_ &&
+                      (s.state == PlayState::Paused || s.state == PlayState::Ended || s.state == PlayState::Error ||
+                       s.state == PlayState::Stopped || ui.top_dialog() != nullptr || progress_->scrubbing());
+    const bool visible = !panel_->shown() && !up_next_ && (keep || ui.now_ms() - last_input_ms_ < kControlsHideMs);
     progress_->set_active(visible);
     update_controls(visible, dt);
     subs_view_->set_visible(up_next_ == nullptr);  // the card would lie over them
     subs_view_->set_bottom_margin(0.07f + 0.16f * bar_->opacity());  // they move with the controls
+    // With the panel open, subtitles stay in the part of the picture left of it (they ran under it).
+    subs_view_->set_text_area(panel_->shown() ? wnk::Rect{0, 0, 1920 - PlayerPanel::kWidth, 1080} : wnk::Rect{});
 
     if (starter_hud_ && starter_hud_->visible()) {
-        if (playback_start_ms_ > 0) {
+        if (panel_->shown()) {
+            starter_hud_->set_opacity(0.0f);  // under the panel
+        } else if (playback_start_ms_ > 0) {
             const double elapsed = ui.now_ms() - playback_start_ms_;
             if (elapsed < 4000) {
                 starter_hud_->set_opacity(1.0f);
@@ -800,7 +1240,7 @@ void PlayerScreen::update(Ui &ui, float dt) {
         } else {
             starter_hud_->set_opacity(1.0f);
         }
-        starter_hud_->set_opacity(std::max(starter_hud_->opacity(), bar_->opacity()));
+        if (!panel_->shown()) starter_hud_->set_opacity(std::max(starter_hud_->opacity(), bar_->opacity()));
     }
     update_up_next(ui);
 }
@@ -821,7 +1261,7 @@ void PlayerScreen::update_controls(bool visible, float dt) {
     bottom_->set_translation({0, (1 - in) * 32});
 }
 
-std::string PlayerScreen::info_text(bool live) const {
+std::string PlayerScreen::info_text(bool live, double speed) const {
     std::string text;
     auto add = [&text](const std::string &s) {
         if (!s.empty()) text += (text.empty() ? "" : "  ·  ") + s;
@@ -829,7 +1269,8 @@ std::string PlayerScreen::info_text(bool live) const {
     add(target_.subtitle);
     add(source_);
     if (!live && duration_us_ != kNoTime && duration_us_ > 0 && position_us_ != kNoTime && position_us_ < duration_us_) {
-        const std::time_t end = std::time(nullptr) + static_cast<std::time_t>((duration_us_ - position_us_) / 1000000);
+        const double remaining = static_cast<double>(duration_us_ - position_us_) / 1e6;
+        const std::time_t end = std::time(nullptr) + static_cast<std::time_t>(remaining / (speed > 0 ? speed : 1.0));
         char buf[24];
         std::strftime(buf, sizeof buf, "Ends at %H:%M", std::localtime(&end));
         add(buf);
@@ -837,74 +1278,124 @@ std::string PlayerScreen::info_text(bool live) const {
     return text;
 }
 
-void PlayerScreen::open_sources(Ui &ui) {
-    auto d = std::make_unique<GlassDialog>("Sources", loading_ ? "Still loading links…" : std::string());
-    Dialog *dlg = d.get();
-    auto &list = d->add_list();
-    View *current = nullptr;
-    for (size_t i : player::sort_links(links_, link_preferences(s_))) {
-        const auto &l = links_[i];
-        auto &b = static_cast<SheetRow &>(list.add_child(make_link_row(l, errored_.count(i) != 0, [this, dlg, i](Ui &u) {
-            dlg->dismiss(u);
-            if (player::playable(links_[i])) {
-                errored_.erase(i);
-                started_ = true;
-                play_link(u, i);
-            }
-        })));
-        b.set_checked(i == current_);
-        b.name = "sources." + std::to_string(i);
-        if (i == current_) current = &b;
+void PlayerScreen::open_panel(Ui &ui, PlayerPanel::Tab tab) {
+    close_after_start_ = false;  // only the automatically shown Sources panel should time out
+    if (!panel_->shown() || !panel_->tabs_shown()) {
+        View *f = ui.focused();
+        panel_return_ = f != nullptr && buttons_row_->is_ancestor_of(f) ? f : pause_;
     }
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-    if (current) ui.focus(current);
+    panel_->show(ui, tab, panel_page(tab), true);
 }
 
-void PlayerScreen::open_subtitles(Ui &ui) {
-    auto d = std::make_unique<GlassDialog>("Subtitles");
-    Dialog *dlg = d.get();
-    auto &list = d->add_list();
-    const int embedded = controller_ ? controller_->subtitle_track() : -1;
-    list.add<SheetRow>("Off", "", [this, dlg](Ui &u) {
-        external_sub_ = -1;
-        if (controller_) controller_->set_subtitle_track(-1);
-        dlg->dismiss(u);
-    }).set_checked(external_sub_ < 0 && embedded < 0);
-    for (size_t i = 0; i < subtitles_.size(); i++) {
-        const auto &sub = subtitles_[i];
-        list.add<SheetRow>(sub.lang.empty() ? "Subtitle " + std::to_string(i + 1) : sub.lang, "From the source",
-                             [this, dlg, i](Ui &u) {
-                                 dlg->dismiss(u);
-                                 select_external_subtitle(u, i);
-                             })
-            .set_checked(external_sub_ == static_cast<int>(i))
-            .name = "subs.file." + std::to_string(i);
+void PlayerScreen::close_panel(Ui &ui, bool show_bar) {
+    if (!panel_->shown()) return;
+    ui.focus(panel_return_ != nullptr ? panel_return_ : pause_);
+    panel_->hide();
+    if (show_bar) show_controls();
+}
+
+player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
+    if (tab == PlayerPanel::Tab::Speed) {
+        const PlaybackSnapshot snap = controller_ ? controller_->snapshot() : PlaybackSnapshot{};
+        const double now = speed_asked_ != 0 ? speed_asked_ : controller_ ? snap.speed : settings::playback_speed(*s_.settings);
+        return player::speed_page(now, snap.speed_refused, snap.speed_refused_why);
     }
-    for (const TrackInfo &t : tracks_) {
-        if (t.type != TrackType::Subtitle || t.subtitle == SubtitleKind::None) continue;
-        const int index = t.index;
-        list.add<SheetRow>(track_name(t), "In the video",
-                             [this, dlg, index](Ui &u) {
-                                 external_sub_ = -1;
-                                 if (controller_) controller_->set_subtitle_track(index);
-                                 dlg->dismiss(u);
-                             })
-            .set_checked(external_sub_ < 0 && embedded == index)
-            .name = "subs.track." + std::to_string(index);
+    if (tab == PlayerPanel::Tab::Subtitles) {
+        player::SubtitlesInput in;
+        in.files = subtitles_;
+        in.file_shown = external_sub_;
+        in.file_loading = sub_loading_;
+        in.tracks = tracks_;
+        in.track_shown = controller_ ? controller_->subtitle_track() : -1;
+        in.delay_us = sub_delay_us_;
+        return player::subtitles_page(in);
     }
-    View *current = nullptr;
-    for (const auto &v : list.children()) {
-        if (static_cast<SheetRow *>(v.get())->checked()) current = v.get();
+    if (tab == PlayerPanel::Tab::Tracks) {
+        player::TracksInput in;
+        if (controller_) {
+            const PlaybackSnapshot snap = controller_->snapshot();
+            in.renditions = snap.video_renditions;
+            in.pinned = snap.video_rendition_pinned;
+            in.tracks = snap.info.tracks;
+            in.video_track = snap.video_track;
+            in.audio_track = snap.audio_track;
+        }
+        return player::tracks_page(in);
     }
-    d->add_button("Sync", [this](Ui &u) { open_subtitle_delay(u); });
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-    if (current) ui.focus(current);
+    player::SourcesInput in;
+    in.links = links_;
+    for (size_t i = 0; i < links_.size(); i++) in.probes.push_back(probes_.at(i));
+    in.order = player::sort_links(links_, link_preferences(s_));
+    in.failed = errored_;
+    in.current = started_ ? current_ : SIZE_MAX;
+    in.started = first_frame_ms_ > 0;
+    in.loading = loading_;
+    in.expected_ms = expected_ms_;
+    return player::sources_page(in, link_choice());
+}
+
+void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
+    if (const size_t i = player::source_index(key); i < links_.size()) {
+        choose_source(ui, i);
+    } else if (key == "quality.auto") {
+        choose_quality(ui, -1);
+    } else if (const int q = player::key_number(key, "quality."); q >= 0) {
+        choose_quality(ui, q);
+    } else if (const int a = player::key_number(key, "audio."); a >= 0 && controller_) {
+        WNK_LOGI(kCat, "player: audio track %d", a);
+        controller_->set_audio_track(a);
+    } else if (key == "subs.off") {
+        select_embedded_subtitle(-1);
+    } else if (const int f = player::key_number(key, "subs.file."); f >= 0) {
+        if (external_sub_ == f) select_embedded_subtitle(-1);
+        else select_external_subtitle(ui, static_cast<size_t>(f));
+    } else if (const int t = player::key_number(key, "subs.track."); t >= 0) {
+        if (controller_) select_embedded_subtitle(external_sub_ < 0 && controller_->subtitle_track() == t ? -1 : t);
+    } else if (key == "subs.appearance") {
+        open_subtitle_appearance(ui);
+    } else if (key == "subs.sync") {
+        open_subtitle_delay(ui);
+    } else if (const double v = player::key_speed(key); v > 0) {
+        apply_speed(v);
+    }
+}
+
+void PlayerScreen::choose_source(Ui &ui, size_t i) {
+    const runtime::Link &link = links_[i];
+    if (!player::playable(link)) {
+        ui.toast("This source cannot be played here: " + player::unsupported_reason(link) + ".", 3500);
+        return;
+    }
+    // The one playing already: the panel has done its job (the fork's SourcePanel).
+    if (i == current_ && started_ && !errored_.count(i)) {
+        if (first_frame_ms_ > 0) close_panel(ui, false);
+        return;
+    }
+    // Another source of the same video goes on from where this one was.
+    if (link_started_ && position_us_ != kNoTime && position_us_ > 0) switch_at_us_ = position_us_;
+    errored_.erase(i);
+    started_ = true;
+    start_wait_until_ms_ = 0;
+    auto_picked_ = false;  // the viewer's choice: never switched away from
+    WNK_LOGI(kCat, "sources: the viewer picked link %zu %s", i, link.name.c_str());
+    play_link(ui, i);
+}
+
+void PlayerScreen::select_embedded_subtitle(int track) {
+    subtitle_download_.cancel();  // a late file must not override Off or the new track
+    sub_loading_ = -1;
+    external_sub_ = -1;
+    external_cues_.clear();
+    subtitles_off_ = track < 0;
+    subs_auto_done_ = true;
+    if (controller_) controller_->set_subtitle_track(track);
 }
 
 void PlayerScreen::select_external_subtitle(Ui &ui, size_t index, bool by_itself) {
     if (index >= subtitles_.size() || !s_.http) return;
+    if (sub_loading_ == static_cast<int>(index)) return;
+    subtitle_download_.cancel();
+    subtitle_download_ = wnk::async::CancellationSource();
     wnk::net::HttpRequest req;
     req.url = core::canonical_http_url(subtitles_[index].url);
     req.max_response_bytes = 8u << 20;
@@ -919,8 +1410,11 @@ void PlayerScreen::select_external_subtitle(Ui &ui, size_t index, bool by_itself
     }
     if (!own_agent) req.headers.emplace_back("User-Agent", player::kCloudStreamUserAgent);
     if (!by_itself) ui.toast("Loading subtitles…", 1500);
-    const bool sent = s_.http->send(req, {}, life_.weak(), [this, index](wnk::net::HttpResponse res) {
+    subs_auto_done_ = true;
+    sub_loading_ = static_cast<int>(index);
+    const bool sent = s_.http->send(req, subtitle_download_.token(), life_.weak(), [this, index](wnk::net::HttpResponse res) {
         Ui *u = this->ui();
+        sub_loading_ = -1;
         if (!res.ok()) {
             if (u) u->toast("Subtitles could not be downloaded.");
             return;
@@ -935,10 +1429,14 @@ void PlayerScreen::select_external_subtitle(Ui &ui, size_t index, bool by_itself
         external_cues_.clear();
         for (auto &c : cues) external_cues_.push_back(std::make_shared<const SubtitleCue>(std::move(c)));
         external_sub_ = static_cast<int>(index);
+        subtitles_off_ = false;
         if (controller_) controller_->set_subtitle_track(-1);
         WNK_LOGI(kCat, "subtitle file %zu: %zu cues", index, external_cues_.size());
     });
-    if (!sent) ui.toast("Subtitles could not be downloaded.");
+    if (!sent) {
+        sub_loading_ = -1;
+        ui.toast("Subtitles could not be downloaded.");
+    }
 }
 
 void PlayerScreen::auto_select_subtitles() {
@@ -965,11 +1463,33 @@ void PlayerScreen::auto_select_subtitles() {
             return;
         }
     }
+    // Auto-start can beat the provider's subtitle events. Retry only if nothing matched and the
+    // viewer has not made a choice (including Off).
+    if (loading_) subs_auto_done_ = false;
+}
+
+void PlayerScreen::open_subtitle_appearance(Ui &ui) {
+    auto d = std::make_unique<GlassDialog>("Subtitle appearance", "Use Left and Right to change text size or color.");
+    d->set_scrim(false);
+    d->anchor_top_right({1920.0f - PlayerPanel::kWidth - 24, 60.0f});
+    auto &body = d->body();
+    auto &preview = body.add<Label>("Sample subtitle");
+    preview.set_bold(true).set_max_lines(1);
+    auto &first = add_subtitle_appearance_controls(body, *s_.settings, [this] {
+        apply_subtitle_appearance(*subs_view_, *s_.settings);
+    }, &preview);
+    style_form_rows(body);
+    d->add_button("Done");
+    ui.show_dialog(std::move(d));
+    ui.focus(&first);
 }
 
 void PlayerScreen::open_subtitle_delay(Ui &ui) {
-    // CloudStream's subtitle offset: positive shows each line later, negative earlier.
+    // CloudStream's subtitle offset: positive shows each line later, negative earlier. Beside the panel,
+    // over the video, which plays on with the subtitles moving as the delay changes.
     auto d = std::make_unique<GlassDialog>("Subtitle sync", "Left and Right move the subtitles by a tenth of a second: positive shows them later, negative earlier.");
+    d->set_scrim(false);
+    d->anchor_top_right({1920.0f - PlayerPanel::kWidth - 24, 60.0f});
     auto &slider = d->body().add<Slider>("Delay", -10.0f, 10.0f, 0.1f, static_cast<float>(sub_delay_us_) / 1e6f,
                                          [this](Ui &, float v) { sub_delay_us_ = std::llround(v * 10.0f) * 100000; });
     slider.set_format([](float v) {
@@ -979,6 +1499,7 @@ void PlayerScreen::open_subtitle_delay(Ui &ui) {
     });
     slider.set_width(Dim::fixed(GlassDialog::kContentWidth));
     slider.name = "subs.delay";
+    style_form_rows(d->body());
     Slider *sp = &slider;
     d->add_button("Reset", [this](Ui &) { sub_delay_us_ = 0; });
     d->add_button("Done");
@@ -990,18 +1511,6 @@ int64_t PlayerScreen::seek_us(bool controls_hidden) const {
     const long long s = s_.settings->get_int(controls_hidden ? settings::kSeekOff : settings::kSeekOn, 10);
     return (s > 0 && s <= 600 ? s : 10) * 1000000LL;
 }
-
-namespace {
-// "1080p · 5.2 Mbps", as CloudStream names a video track by its height (and bitrate when sizes repeat).
-std::string variant_name(const VideoVariant &v) {
-    char rate[32];
-    std::snprintf(rate, sizeof rate, "%.1f Mbps", static_cast<double>(v.bandwidth) / 1e6);
-    std::string name = v.height > 0 ? std::to_string(v.height) + "p" : std::string("Unknown size");
-    if (v.frame_rate > 30.5) name += std::to_string(static_cast<int>(v.frame_rate + 0.5));
-    if (v.bandwidth > 0) name += std::string(" · ") + rate;
-    return name;
-}
-}  // namespace
 
 void PlayerScreen::place_video() {
     if (!controller_) return;
@@ -1021,77 +1530,22 @@ void PlayerScreen::next_resize(Ui &ui) {
     ui.toast(player::resize_name(resize_), 1500);
 }
 
-void PlayerScreen::open_tracks(Ui &ui) {
+void PlayerScreen::choose_quality(Ui &ui, int index) {
     if (!controller_) return;
-    const PlaybackSnapshot snap = controller_->snapshot();
-    auto d = std::make_unique<GlassDialog>("Tracks");
-    Dialog *dlg = d.get();
-    auto &list = d->add_list();
-    View *focus = nullptr;
-    // Video: the stream's qualities. The TV's panel limits what is offered (as the automatic choice).
-    const int cap = s_.device.uhd_panel == true ? 2160 : 1080;
-    std::vector<VideoVariant> shown;
-    for (const VideoVariant &v : variants_) {
-        if (v.height <= cap) shown.push_back(v);
-    }
-    list.add<Label>("Video").set_bold(true);
-    if (shown.size() > 1) {
-        const TrackInfo *playing = snap.info.best(TrackType::Video);
-        auto &autob = list.add<SheetRow>(
-            "Auto", !quality_.pinned() && playing && playing->height > 0 ? "Now " + std::to_string(playing->height) + "p" : "",
-            [this, dlg](Ui &u) {
-                dlg->dismiss(u);
-                if (quality_.pinned()) set_quality(u, {});
-            });
-        autob.set_checked(!quality_.pinned());
-        autob.name = "tracks.video.auto";
-        if (!quality_.pinned()) focus = &autob;
-        for (size_t i = 0; i < shown.size(); ++i) {
-            const VideoVariant v = shown[i];
-            const bool on = quality_.pinned() && quality_.height == v.height && quality_.bandwidth == v.bandwidth;
-            auto &b = list.add<SheetRow>(variant_name(v), "", [this, dlg, v](Ui &u) {
-                dlg->dismiss(u);
-                const player::PinnedQuality q{v.height, v.bandwidth};
-                if (q.height != quality_.height || q.bandwidth != quality_.bandwidth) set_quality(u, q);
-            });
-            b.set_checked(on);
-            b.name = "tracks.video." + std::to_string(i);
-            if (on) focus = &b;
-        }
-    } else {
-        list.add<Label>("This stream has one quality. Other qualities may be listed under Sources.").set_muted(true).set_max_lines(3);
-    }
-    list.add<Label>("Audio").set_bold(true).set_padding({0, 18, 0, 0});
-    size_t count = 0;
-    for (const TrackInfo &t : tracks_) {
-        if (t.type != TrackType::Audio) continue;
-        ++count;
-        const int index = t.index;
-        auto &b = list.add<SheetRow>(track_name(t), "",
-                                       [this, dlg, index](Ui &u) {
-                                           if (controller_) controller_->set_audio_track(index);
-                                           dlg->dismiss(u);
-                                       });
-        b.set_checked(index == snap.audio_track);
-        b.name = "tracks.audio." + std::to_string(count - 1);
-        if (!focus) focus = &b;
-    }
-    if (count == 0) list.add<Label>("No audio tracks to choose from.").set_muted(true);
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-    if (focus) ui.focus(focus);
+    const std::vector<VideoRendition> list = controller_->snapshot().video_renditions;
+    controller_->set_video_rendition(index);
+    const std::string label = index < 0 ? std::string("Auto") : player::quality_label(list, index);
+    WNK_LOGI(kCat, "player: quality %s", label.c_str());
+    // A rendition switch lands at the next segment boundary of what is being read, a few seconds on.
+    ui.toast(index < 0 ? "Quality: Auto" : "Quality: " + label + " from the next segment", 3000);
 }
 
-void PlayerScreen::set_quality(Ui &ui, player::PinnedQuality q) {
-    if (current_ >= links_.size() || !controller_) return;
-    WNK_LOGI(kCat, "player: quality %s", q.pinned() ? (std::to_string(q.height) + "p").c_str() : "auto");
-    const int64_t at = controller_->snapshot().position_us;
-    quality_ = q;
-    reopen_at_us_ = at;
-    save_position();
-    const std::string proxy = proxy_in_use_, country = proxy_country_;
-    stop_playback();  // the decoder is released before the new player asks for it
-    open_link(ui, links_[current_], proxy, country);
+void PlayerScreen::apply_speed(double speed) {
+    // Kept for the next videos, as DataStoreHelper.playBackSpeed.
+    s_.settings->set(settings::kPlaybackSpeed, speed);
+    speed_asked_ = speed;
+    WNK_LOGI(kCat, "player: speed %s", settings::speed_label(speed).c_str());
+    if (controller_) controller_->set_speed(speed);
 }
 
 void PlayerScreen::save_position() {
@@ -1123,12 +1577,14 @@ void PlayerScreen::play_next(Ui &ui) {
     t.subtitle = n.name;
     t.season = n.season;
     t.episode = n.episode;
+    t.runtime_min = n.run_time;
     WNK_LOGI(kCat, "player: next episode");
     s_.router->replace_player(ui, t);
 }
 
 void PlayerScreen::show_up_next(Ui &ui) {
     if (up_next_ != nullptr) return;
+    close_panel(ui, false);
     up_next_ = &add<Column>(24);
     up_next_->set_align(Align::End, Align::End);
     up_next_->set_padding({0, 0, theme::kSafeX, 64});
@@ -1184,6 +1640,7 @@ void PlayerScreen::play_episode(Ui &ui, size_t index) {
     t.subtitle = n.name;
     t.season = n.season;
     t.episode = n.episode;
+    t.runtime_min = n.run_time;
     t.queue.assign(t.episodes.begin() + static_cast<std::ptrdiff_t>(index) + 1, t.episodes.end());
     s_.router->replace_player(ui, t);
 }
@@ -1215,6 +1672,7 @@ void PlayerScreen::open_episodes(Ui &ui) {
 void PlayerScreen::pause_for_background() {
     save_position();
     if (!controller_) return;
+    if (!link_started_) link_opened_ms_ = 0;  // not this link's fault: no start watchdog for it
     const PlayState st = controller_->state();
     resume_on_return_ = st == PlayState::Playing || st == PlayState::Seeking;
     controller_->pause_and_release();

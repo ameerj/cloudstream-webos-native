@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ameer J <52414509+ameerj@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 09:19:49 -0500
+Subject: [PATCH] Media: SubtitleView::set_text_area, text subtitles laid out
+ in a part of the screen
+
+Text subtitles are centred and wrapped across the video rectangle. An app that opens a panel over
+part of the playing video (CSWeb TV's side panel of sources, tracks, subtitles and speed, 820 px over
+the right of the picture, in which the viewer changes things while the video plays on) had its
+subtitles run under the panel, cut in half by it. set_text_area() gives text cues another rectangle
+to be centred and wrapped in; their size and height still follow the video, and bitmap and ASS
+subtitles, which are placed on the picture, keep the video rectangle. An empty rectangle (the
+default) is the video's.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ media/include/wnk/media/subtitle_view.hpp |  5 +++++
+ media/src/subtitle_view.cpp               | 10 ++++++++--
+ tests/unit/test_subtitle_view.cpp         | 21 +++++++++++++++++++++
+ 3 files changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/media/include/wnk/media/subtitle_view.hpp b/media/include/wnk/media/subtitle_view.hpp
+index 24d3819..eca801f 100644
+--- a/media/include/wnk/media/subtitle_view.hpp
++++ b/media/include/wnk/media/subtitle_view.hpp
+@@ -39,6 +39,10 @@ class SubtitleView : public ui::View {
+     SubtitleView &set_provider(std::function<Cues()> provider);
+     // Where the picture is, in logical units; the view's own frame when unset.
+     SubtitleView &set_video_rect(const Rect &rect);
++    // Text cues are centred and wrapped within this part of the screen (logical units) instead of the
++    // video's width, e.g. beside a panel over the right of the video; their size and height still
++    // follow the video. Bitmap and ASS subtitles keep the video rectangle. Empty: the video's (default).
++    SubtitleView &set_text_area(const Rect &area);
+     SubtitleView &set_text_style(TextStyle style);
+     SubtitleView &set_text_scale(float fraction_of_video_height);  // default 0.055
+     // Space kept free at the bottom of the video, as a fraction of its height (e.g. for controls).
+@@ -87,6 +91,7 @@ class SubtitleView : public ui::View {
+     Cues cues_;
+     bool has_video_rect_ = false;
+     Rect video_rect_;
++    Rect text_area_;
+     TextStyle style_ = TextStyle::Outline;
+     float text_scale_ = 0.055f;
+     float bottom_margin_ = 0.07f;
+diff --git a/media/src/subtitle_view.cpp b/media/src/subtitle_view.cpp
+index 5877b08..b7afd21 100644
+--- a/media/src/subtitle_view.cpp
++++ b/media/src/subtitle_view.cpp
+@@ -67,6 +67,11 @@ SubtitleView &SubtitleView::set_video_rect(const Rect &rect) {
+     return *this;
+ }
+ 
++SubtitleView &SubtitleView::set_text_area(const Rect &area) {
++    text_area_ = area;
++    return *this;
++}
++
+ SubtitleView &SubtitleView::set_text_style(TextStyle style) {
+     style_ = style;
+     return *this;
+@@ -181,7 +186,8 @@ void SubtitleView::draw(ui::Ui &ui) {
+     render::TextStyle ts;
+     ts.font = ui.theme().bold != render::kNoFont ? ui.theme().bold : ui.theme().regular;
+     ts.size = video.h * text_scale_;
+-    const float max_width = video.w * 0.84f;
++    const Rect area = text_area_.empty() ? video : text_area_;  // across, where text goes
++    const float max_width = area.w * 0.84f;
+     lines_ = ui::Label::wrap(r, ts, text, max_width, 6);
+     if (lines_.empty()) return;
+ 
+@@ -192,7 +198,7 @@ void SubtitleView::draw(ui::Ui &ui) {
+     float top = bottom - line_h * static_cast<float>(lines_.size());
+     for (const std::string &line : lines_) {
+         const float w = r.measure_text(ts, line);
+-        const float x = video.x + (video.w - w) / 2;
++        const float x = area.x + (area.w - w) / 2;
+         const float baseline = top + ascent;
+         if (style_ == TextStyle::Box) {
+             const float pad = ts.size * 0.25f;
+diff --git a/tests/unit/test_subtitle_view.cpp b/tests/unit/test_subtitle_view.cpp
+index 1f90fbb..016fc68 100644
+--- a/tests/unit/test_subtitle_view.cpp
++++ b/tests/unit/test_subtitle_view.cpp
+@@ -149,6 +149,27 @@ TEST("subtitle view: box style draws a dark box per line and no outline") {
+     CHECK_EQ(e.r.fills.size(), 2u);
+ }
+ 
++TEST("subtitle view: a text area keeps text beside a panel, at the video's size and height") {
++    Env e;
++    e.view->set_video_rect({0, 0, 1920, 1080});
++    e.view->set_text_area({0, 0, 1100, 1080});  // a panel over the right of the video
++    e.cues = {text("Hello world")};
++    e.frame();
++    const float size = 1080 * 0.055f;
++    const auto white = e.r.white();
++    REQUIRE(white.size() == 1u);
++    CHECK(std::abs(white[0].baseline.x - (1100 - 11 * size * 0.5f) / 2) < 0.5f);
++    CHECK(std::abs(white[0].baseline.y - (1080 * 0.93f - size * 1.25f + size)) < 0.5f);
++    e.cues = {text("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen")};
++    e.frame();
++    REQUIRE(e.view->lines().size() >= 2u);
++    for (const auto &l : e.view->lines()) CHECK(static_cast<float>(l.size()) * size * 0.5f <= 1100 * 0.84f);
++    e.view->set_text_area({});  // the panel closed: across the video again
++    e.cues = {text("Hello world")};
++    e.frame();
++    CHECK(std::abs(e.r.white()[0].baseline.x - (1920 - 11 * size * 0.5f) / 2) < 0.5f);
++}
++
+ TEST("subtitle view: bitmaps map from their canvas onto the video; one upload while shown, released after") {
+     Env e;
+     SubtitleBitmap b;

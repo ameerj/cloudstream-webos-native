@@ -10,10 +10,9 @@ constexpr const char *kKey = "csweb.settings.v1";
 }
 
 bool profile_key(const std::string &key) {
-    // home_api_used, search history, the type chips and the player's resize mode (UserPreferenceDelegate) are
-    // per account.
+    // Playback speed and resize mode follow the active profile.
     return key == kHomeProvider || key == kSearchHistory || key == "search_pref_tags" || key == "home_pref_homepage" ||
-           key == kLibrarySorting || key == "resize_mode";
+           key == kLibrarySorting || key == "resize_mode" || key == "playback_speed";
 }
 
 std::string SettingsStore::key_for(const std::string &key) const {
