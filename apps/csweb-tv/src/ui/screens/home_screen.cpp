@@ -360,6 +360,7 @@ void HomeScreen::update_because() {
                             because_rail_->set_items(because_items_.size(), [this](Ui &, size_t i) {
                                 const auto &it = because_items_[i];
                                 auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+                                card->look_up_year(s_.card_years, because_provider_, it.url);
                                 return card;
                             });
                             // The most recent show may have changed while this loaded.
@@ -386,6 +387,7 @@ void HomeScreen::rebuild_resume() {
         else if (line.empty() && at && at->duration_ms > at->position_ms)
             line = std::to_string(std::max<int64_t>(1, (at->duration_ms - at->position_ms) / 60000)) + " min left";
         auto card = std::make_unique<PosterCard>(r.show.name, r.show.poster_url, r.show.year, line, kStillAspect);
+        card->look_up_year(s_.card_years, r.show.provider, r.show.url);
         card->set_seen(r.show.live() ? -1 : at ? library::visual_progress(*at) : 0);
         return card;
     });
@@ -793,6 +795,7 @@ void HomeScreen::rebuild_row(Row &row) {
     row.rail->set_items(row.items.size(), [this, raw](Ui &, size_t i) {
         const auto &it = raw->items[i];
         auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year, std::string(), raw->horizontal ? kStillAspect : 1.5f);
+        card->look_up_year(s_.card_years, rows_source(), it.url);
         return card;
     });
 }
@@ -938,6 +941,7 @@ void HomeScreen::pick_hero() {
                                 return;
                             }
                             hero_item_ = item;
+                            if (s_.card_years && details->year > 0) s_.card_years->remember(provider, item.url, details->year);
                             show_hero(*details);
                             page_hero_ = library::HomePage::Hero{item, *details};
                             keep_page();

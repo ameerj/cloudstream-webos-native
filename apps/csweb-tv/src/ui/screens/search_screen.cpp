@@ -357,6 +357,7 @@ void SearchScreen::search(Ui &, const std::string &raw) {
                     g->rail->set_items(raw->items.size(), [this, raw](Ui &, size_t i) {
                         const auto &it = raw->items[i];
                         auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+                        card->look_up_year(s_.card_years, raw->provider, it.url);
                         return card;
                     });
                     g->rail->on_activate = [this, raw](Ui &ui, size_t i) {

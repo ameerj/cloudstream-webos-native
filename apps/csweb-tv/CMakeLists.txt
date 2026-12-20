@@ -84,6 +84,7 @@ add_library(csweb_core STATIC
         src/search/title_lookup.cpp
         src/search/card_year_cache.cpp
         src/search/card_year_lookup.cpp
+        src/search/card_years.cpp
         src/search/suggestions.cpp
         src/search/tmdb.cpp
         src/net/proxy_pool.cpp

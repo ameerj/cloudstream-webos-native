@@ -6,6 +6,7 @@
 // It is the cell of a CollectionView (cell()), which handles OK.
 #pragma once
 
+#include "search/card_years.hpp"
 #include "ui/theme/theme.hpp"
 
 #include "wnk/ui/anim.hpp"
@@ -26,8 +27,10 @@ class PosterCard : public wnk::ui::View {
     PosterCard(std::string title, std::string image_url, std::string subtitle = {}, float aspect = 1.5f);
     PosterCard(std::string title, std::string image_url, int year, std::string subtitle = {}, float aspect = 1.5f);
     // Only titles get a badge; episode stills and cast photos use the unbadged constructor.
+    void look_up_year(search::CardYears *years, const std::string &provider, const std::string &url);
     int year() const { return year_; }
     void set_year(int year);
+    bool on_screen() const;
     PosterCard &set_progress(float p);  // 0..1, a bar under the picture; below 0: none
     PosterCard &set_seen(float p);      // the same on the picture itself, where only some cards have one
     PosterCard &set_person();           // a round photo, the text centred under it; without one a grey letter
@@ -56,6 +59,7 @@ class PosterCard : public wnk::ui::View {
     wnk::ui::Label *title_, *subtitle_;
     wnk::ui::Smoothed grow_;
     int year_ = 0;
+    search::CardYears::Watch watch_;
 };
 
 // A row of cards, set up so its first picture lines up with the text above it when the row itself is

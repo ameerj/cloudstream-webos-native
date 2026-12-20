@@ -38,6 +38,24 @@ PosterCard::PosterCard(std::string title, std::string image_url, int year, std::
 
 void PosterCard::set_year(int year) { year_ = std::max(0, year); }
 
+void PosterCard::look_up_year(search::CardYears *years, const std::string &provider, const std::string &url) {
+    if (years == nullptr || year_ > 0) return;
+    watch_ = years->watch(provider, url, [this](int year) { set_year(year); }, [this] { return on_screen(); });
+}
+
+// CollectionView also keeps cells just outside its viewport. Don't spend idle plugin time on them.
+bool PosterCard::on_screen() const {
+    Ui *u = ui();
+    if (u == nullptr) return false;
+    const wnk::Size canvas = u->canvas();
+    wnk::Rect seen = screen_rect().intersect({0, 0, canvas.w, canvas.h});
+    for (const View *v = this; v != nullptr && !seen.empty(); v = v->parent()) {
+        if (!v->visible()) return false;
+        if (v != this && v->clips_children()) seen = seen.intersect(v->screen_rect());
+    }
+    return !seen.empty();
+}
+
 PosterCard &PosterCard::set_progress(float p) {
     progress_ = p < 0 ? -1 : std::clamp(p, 0.0f, 1.0f);
     invalidate();

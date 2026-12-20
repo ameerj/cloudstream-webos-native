@@ -358,6 +358,8 @@ std::string DetailsScreen::group_label(const runtime::EpisodeGroup &g) const {
 
 void DetailsScreen::show_facts(Ui &ui) {
     const runtime::Details &d = details_;
+    // A later TMDB answer can supply a year the plugin omitted.
+    if (s_.card_years) s_.card_years->remember(provider_, item_.url, d.year);
     if (present(d.name)) title_->set_text(d.name);
     // A name of two lines: smaller, and less of the plot, so it stays clear of Back.
     title_->set_font_size(kTitleSize);
@@ -440,6 +442,7 @@ void DetailsScreen::show(Ui &ui) {
     more_->set_items(d.recommendations.size(), [this](Ui &, size_t i) {
         const auto &it = details_.recommendations[i];
         auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+        card->look_up_year(s_.card_years, provider_, it.url);
         return card;
     });
     refresh_library();

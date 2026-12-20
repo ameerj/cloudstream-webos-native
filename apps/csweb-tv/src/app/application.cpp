@@ -185,6 +185,16 @@ void Application::on_start(wnk::app::Context &ctx) {
     plugin_data_->restore();
     services_.plugin_data = plugin_data_.get();
 
+    search::CardYears::Deps year_deps;
+    year_deps.http = http_.get();
+    year_deps.kv = ctx.store();
+    year_deps.pool = &ctx.pool();
+    year_deps.main = &ctx.dispatcher();
+    year_deps.runtime = runtime_.get();
+    year_deps.has_provider = [this](const std::string &name) { return plugins_ && plugins_->provider(name) != nullptr; };
+    card_years_ = std::make_unique<search::CardYears>(year_deps);
+    services_.card_years = card_years_.get();
+
     runtime_->on_ready = [this] {
         // Before any load: a plugin's load() may already fetch through the chosen resolver.
         if (settings_) runtime::send_dns(*runtime_, settings::dns_value(*settings_));
@@ -259,6 +269,7 @@ void Application::on_start(wnk::app::Context &ctx) {
 }
 
 void Application::on_frame(wnk::app::Context &ctx, float dt) {
+    if (card_years_) card_years_->tick();
     since_data_save_s_ += dt;
     if (since_data_save_s_ < 300) return;
     since_data_save_s_ = 0;
@@ -349,6 +360,9 @@ void Application::on_stop(wnk::app::Context &ctx) {
     }
     // The kit destroys this delegate before the Ui: give the Ui its own source back.
     if (images_) ui.set_image_source(kit_images_);
+    // Before the runtime stops: its open year lookups would end as failures and be remembered so.
+    services_.card_years = nullptr;
+    card_years_.reset();
     if (runtime_) runtime_->stop();
     if (plugin_data_) plugin_data_->save_now();
 }

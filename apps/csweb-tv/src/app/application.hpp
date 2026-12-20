@@ -43,6 +43,7 @@ class Application : public wnk::app::Delegate {
     std::unique_ptr<plugins::PluginManager> plugins_;
     std::unique_ptr<plugins::PluginDataStore> plugin_data_;
     std::unique_ptr<wnk::net::HttpClient> http_;
+    std::unique_ptr<search::CardYears> card_years_;  // after http_ and runtime_: destroyed before them
     std::unique_ptr<Router> router_;
     std::unique_ptr<ui::PluginDialogHost> dialogs_;
     std::unique_ptr<core::StallSampler> stalls_;

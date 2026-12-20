@@ -72,6 +72,18 @@ the comment at the top of each screen names the classes. Known differences:
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available).
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
+- Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
+  release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream
+  does (`PosterCard`); upstream CloudStream shows no year on cards. Cards whose plugin gave no year get
+  it from the catalog their id belongs to, as the fork's CardYearLookup does (`search::CardYears`):
+  TMDB ids from TMDB, IMDb ids from TMDB's find, Kitsu ids from the Kitsu API, Simkl urls from Simkl
+  (CineStream's cards carry these ids); at most 3 lookups at once, cards on screen first. What they
+  learn, also that a title has no year, is kept in DB8 (blob "card-years", the newest 5000 titles), so
+  a later launch asks nothing twice; a failed lookup is retried after 10 minutes. Cards with neither a
+  year nor a catalog id ask their own plugin for the title's details and use its year (the fork
+  scraped NetMirror's site instead); only for cards on screen while the runtime is otherwise idle,
+  cancelled when the card leaves the screen or another runtime request starts. The year a details
+  page loads is kept for its card as well.
 - Artwork is fetched at the size it is drawn where the image host can resize, as the user's Fire TV fork
   does (ImageSizeInterceptor; `core::sized_image_url`, used by every image widget and the backdrop
   blur): TMDB images at the smallest TMDB width at least as wide as the view, wsrv.nl images with
