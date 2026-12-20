@@ -421,6 +421,7 @@ public final class CompatTest {
         prefs();
         siteChecks();
         missingPlatform();
+        closeSafeSockets();
         tlsSessions();  // last: it changes the JVM's provider list
         System.out.println("compat tests: " + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
@@ -442,8 +443,165 @@ public final class CompatTest {
         eq("other errors ignored", null, org.csweb.compat.Unsupported.missingPlatformClass(new RuntimeException("Landroid/os/Looper;")));
     }
 
+    /**
+     * CloseSafeSSLSocket: close() from another thread ends a blocked read and closes the TLS socket only once
+     * no read is left in it (wolfJSSE freed its native session under the read: SIGSEGV, docs/runtime/tls.md).
+     */
+    static void closeSafeSockets() throws Exception {
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())) {
+            java.net.Socket plain = new java.net.Socket(server.getInetAddress(), server.getLocalPort());
+            java.net.Socket peer = server.accept();
+            FakeTls tls = new FakeTls(plain);
+            java.net.Socket s = new org.csweb.compat.CloseSafeSSLSocket.Factory(new FakeTlsFactory(tls))
+                    .createSocket(plain, "localhost", server.getLocalPort(), true);
+            eq("wrapped", org.csweb.compat.CloseSafeSSLSocket.class, s.getClass());
+            java.io.InputStream in = s.getInputStream();
+            peer.getOutputStream().write('a');
+            eq("reads pass through", (int) 'a', in.read());
+            String[] outcome = new String[1];
+            Thread reader = new Thread(() -> outcome[0] = readOutcome(in));
+            reader.start();
+            for (int i = 0; i < 500 && tls.busy.get() == 0; i++) Thread.sleep(10);
+            eq("read blocked in the TLS socket", 1, tls.busy.get());
+            s.close();
+            eq("closed at once", true, s.isClosed());
+            reader.join(5000);
+            eq("the blocked read ended by close()", "SocketException: Socket closed", outcome[0]);
+            eq("TLS socket closed once the read left", 1, tls.closes.get());
+            eq("never closed during a read", false, tls.closedWhileBusy);
+            int reads = tls.reads.get();
+            eq("read after close()", "SocketException: Socket closed", readOutcome(in));
+            eq("does not reach the TLS socket", reads, tls.reads.get());
+            peer.close();
+
+            java.net.Socket idlePlain = new java.net.Socket(server.getInetAddress(), server.getLocalPort());
+            server.accept().close();
+            FakeTls idle = new FakeTls(idlePlain);
+            new org.csweb.compat.CloseSafeSSLSocket.Factory(new FakeTlsFactory(idle))
+                    .createSocket(idlePlain, "localhost", server.getLocalPort(), true).close();
+            eq("an idle socket closes at once", 1, idle.closes.get());
+
+            java.net.Socket kept = new java.net.Socket(server.getInetAddress(), server.getLocalPort());
+            java.net.Socket keptPeer = server.accept();
+            FakeTls layered = new FakeTls(kept);
+            java.net.Socket k = new org.csweb.compat.CloseSafeSSLSocket.Factory(new FakeTlsFactory(layered))
+                    .createSocket(kept, "localhost", server.getLocalPort(), false);
+            java.io.InputStream kin = k.getInputStream();
+            Thread keptReader = new Thread(() -> outcome[0] = readOutcome(kin));
+            keptReader.start();
+            for (int i = 0; i < 500 && layered.busy.get() == 0; i++) Thread.sleep(10);
+            k.close();
+            eq("a plain socket the TLS socket does not own is not shut down", false, kept.isInputShutdown());
+            keptPeer.getOutputStream().write('b');
+            keptReader.join(5000);
+            eq("its read gets the next data", "read 1", outcome[0]);
+            eq("then the TLS socket closes", 1, layered.closes.get());
+            eq("not under the read", false, layered.closedWhileBusy);
+            keptPeer.close();
+            kept.close();
+        }
+    }
+
+    static String readOutcome(java.io.InputStream in) {
+        try {
+            return "read " + in.read(new byte[16]);
+        } catch (java.io.IOException e) {
+            return e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+    }
+
+    /** A TLS socket over a plain one, without TLS: records whether it was closed while a read was in it. */
+    static final class FakeTls extends javax.net.ssl.SSLSocket {
+        final java.net.Socket plain;
+        final java.util.concurrent.atomic.AtomicInteger busy = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger closes = new java.util.concurrent.atomic.AtomicInteger();
+        volatile boolean closedWhileBusy;
+
+        FakeTls(java.net.Socket plain) {
+            this.plain = plain;
+        }
+
+        @Override
+        public java.io.InputStream getInputStream() {
+            return new java.io.InputStream() {
+                @Override
+                public int read() throws java.io.IOException {
+                    byte[] b = new byte[1];
+                    return read(b, 0, 1) < 0 ? -1 : b[0] & 0xff;
+                }
+
+                @Override
+                public int read(byte[] b, int off, int len) throws java.io.IOException {
+                    reads.incrementAndGet();
+                    busy.incrementAndGet();
+                    try {
+                        return plain.getInputStream().read(b, off, len);
+                    } finally {
+                        busy.decrementAndGet();
+                    }
+                }
+            };
+        }
+
+        @Override
+        public void close() throws java.io.IOException {
+            if (busy.get() > 0) closedWhileBusy = true;
+            closes.incrementAndGet();
+            plain.close();
+        }
+
+        @Override public String[] getSupportedCipherSuites() { return new String[0]; }
+        @Override public String[] getEnabledCipherSuites() { return new String[0]; }
+        @Override public void setEnabledCipherSuites(String[] suites) {}
+        @Override public String[] getSupportedProtocols() { return new String[0]; }
+        @Override public String[] getEnabledProtocols() { return new String[0]; }
+        @Override public void setEnabledProtocols(String[] protocols) {}
+        @Override public javax.net.ssl.SSLSession getSession() { return null; }
+        @Override public void addHandshakeCompletedListener(javax.net.ssl.HandshakeCompletedListener l) {}
+        @Override public void removeHandshakeCompletedListener(javax.net.ssl.HandshakeCompletedListener l) {}
+        @Override public void startHandshake() {}
+        @Override public void setUseClientMode(boolean mode) {}
+        @Override public boolean getUseClientMode() { return true; }
+        @Override public void setNeedClientAuth(boolean need) {}
+        @Override public boolean getNeedClientAuth() { return false; }
+        @Override public void setWantClientAuth(boolean want) {}
+        @Override public boolean getWantClientAuth() { return false; }
+        @Override public void setEnableSessionCreation(boolean flag) {}
+        @Override public boolean getEnableSessionCreation() { return true; }
+    }
+
+    static final class FakeTlsFactory extends javax.net.ssl.SSLSocketFactory {
+        final FakeTls tls;
+
+        FakeTlsFactory(FakeTls tls) {
+            this.tls = tls;
+        }
+
+        @Override
+        public java.net.Socket createSocket(java.net.Socket s, String host, int port, boolean autoClose) {
+            return tls;
+        }
+
+        @Override public String[] getDefaultCipherSuites() { return new String[0]; }
+        @Override public String[] getSupportedCipherSuites() { return new String[0]; }
+        @Override public java.net.Socket createSocket(String host, int port) { throw new UnsupportedOperationException(); }
+        @Override public java.net.Socket createSocket(String host, int port, java.net.InetAddress local, int localPort) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public java.net.Socket createSocket(java.net.InetAddress host, int port) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public java.net.Socket createSocket(java.net.InetAddress host, int port, java.net.InetAddress local,
+                int localPort) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
     /** TlsSessions: every SSLContext comes from the original provider, with its client session cache off. */
     static void tlsSessions() throws Exception {
+        // as in the runtime, where wolfJSSE names its default socket factory
+        java.security.Security.setProperty("ssl.SocketFactory.provider", "com.wolfssl.provider.jsse.WolfSSLSocketFactory");
         String base = javax.net.ssl.SSLContext.getInstance("TLS").getProvider().getName();
         javax.net.ssl.SSLContext plain = javax.net.ssl.SSLContext.getInstance("TLS");
         plain.init(null, null, null);
@@ -458,6 +616,9 @@ public final class CompatTest {
         eq("protocols of the original", java.util.Arrays.asList(plain.getSupportedSSLParameters().getProtocols()),
                 java.util.Arrays.asList(c.getSupportedSSLParameters().getProtocols()));
         eq("socket factory works", true, c.getSocketFactory().getDefaultCipherSuites().length > 0);
+        eq("its sockets are safe to close", org.csweb.compat.CloseSafeSSLSocket.Factory.class, c.getSocketFactory().getClass());
+        eq("HttpsURLConnection's too", org.csweb.compat.CloseSafeSSLSocket.Factory.class,
+                javax.net.ssl.HttpsURLConnection.getDefaultSSLSocketFactory().getClass());
         eq("TLSv1.3 wrapped too", 0, initialised("TLSv1.3").getClientSessionContext().getSessionCacheSize());
         eq("default context cache off", 0, javax.net.ssl.SSLContext.getDefault().getClientSessionContext().getSessionCacheSize());
     }
