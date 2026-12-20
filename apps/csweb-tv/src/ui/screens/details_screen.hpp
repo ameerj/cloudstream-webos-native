@@ -83,8 +83,10 @@ class DetailsScreen : public wnk::ui::Screen {
     bool resume_on_load_ = false;
     size_t first_ = 0, shown_ = 0;  // the episodes of group_ in the row
     size_t play_index_ = 0;         // Play's, in group_
-    bool from_play_ = false;        // the player was opened with Play or Resume
-    bool focus_play_ = false;       // back from it: the selection goes there once it is laid out
+    bool from_play_ = false;        // returning from the player
+    bool focus_play_ = false;       // restore the selection once it is laid out
+    int back_episode_ = -1;         // in the shown range; progress updates replace the cells
+    std::string back_link_;         // live links can be sorted while the player is open
     int focused_episode_ = -1;      // the card with focus, its text is in the hero
     std::string plot_text_;
     // A live stream's links; their addresses run out, so they are looked for again after a while.
