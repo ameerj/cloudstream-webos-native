@@ -27,7 +27,8 @@ struct TabInfo {
     PlayerPanel::Tab tab;
     const char *label;
 };
-constexpr TabInfo kTabs[] = {{PlayerPanel::Tab::Sources, "Sources"}};
+constexpr TabInfo kTabs[] = {{PlayerPanel::Tab::Sources, "Sources"},
+                             {PlayerPanel::Tab::Tracks, "Tracks"}};
 
 const char *const kHints = "Left/Right  tabs    OK  choose    Back  close";
 const char *const kLoadingHints = "OK  play this source now";

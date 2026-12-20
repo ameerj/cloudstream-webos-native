@@ -10,6 +10,7 @@
 // starting, playing, failed or cannot play. Links of another length (player/link_choice hidden) are
 // listed apart under "Different video", with the length expected in its header, still playable.
 //
+// Quality & audio: Auto or one of an adaptive link's video renditions, and the audio track.
 #pragma once
 
 #include "player/link_choice.hpp"
@@ -83,5 +84,18 @@ int key_number(const std::string &key, const std::string &prefix);
 // A link's picture size for a chip: the probed size, else the link's stated quality, else what its
 // name says ("4K", "1080p"...); "" when nothing is known.
 std::string source_quality(const runtime::Link &link, const LinkProbe &probe);
+
+// ---- Quality & audio --------------------------------------------------------------------------------
+
+struct TracksInput {
+    std::vector<wnk::media::VideoRendition> renditions;  // PlaybackSnapshot::video_renditions
+    int pinned = -1;                                      // video_rendition_pinned (-1: Auto)
+    std::vector<wnk::media::TrackInfo> tracks;            // the media's tracks
+    int video_track = -1, audio_track = -1;               // the streams playing
+};
+// The fork's Tracks tab (fde1f267). "Video quality": Auto ("quality.auto") and each rendition of an
+// HLS/DASH link, largest first ("quality.<index>"), or the one picture a file has; "Audio": each audio
+// track ("audio.<stream index>"). The ones in force are checked.
+PanelPage tracks_page(const TracksInput &in);
 
 }  // namespace csweb::player

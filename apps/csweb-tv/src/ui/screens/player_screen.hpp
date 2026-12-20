@@ -30,7 +30,6 @@
 #include "app/router.hpp"
 #include "player/link_choice.hpp"
 #include "player/link_priority.hpp"
-#include "player/media_factory.hpp"
 #include "player/link_probe.hpp"
 #include "player/subtitle_file.hpp"
 #include "player/video_fit.hpp"
@@ -118,12 +117,8 @@ class PlayerScreen : public wnk::ui::Screen {
     void update_controls(bool visible, float dt);  // fades and slides them
     std::string info_text(bool live) const;         // episode, source, when it ends
     void open_subtitles(wnk::ui::Ui &ui);
-    // CloudStream's Tracks dialog (player_select_tracks): the stream's video qualities, then its audio.
-    void open_tracks(wnk::ui::Ui &ui);
     void next_resize(wnk::ui::Ui &ui);  // CloudStream's resize button: Fit, Stretch, Zoom
     void place_video();                 // the video's area for the mode and the picture's shape
-    // Plays the current link again with `q` (automatic when empty), where it was.
-    void set_quality(wnk::ui::Ui &ui, player::PinnedQuality q);
     // The side panel over the video (ui/widgets/player_panel): opens on `tab`, closes again (focus back
     // on the button it was opened from; `show_bar`: the control bar comes back with it).
     void open_panel(wnk::ui::Ui &ui, PlayerPanel::Tab tab);
@@ -132,6 +127,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void panel_choice(wnk::ui::Ui &ui, const std::string &key);
     // The viewer picked link `index`: it plays from where the playing one was.
     void choose_source(wnk::ui::Ui &ui, size_t index);
+    void choose_quality(wnk::ui::Ui &ui, int index);  // a video rendition; -1: automatic
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index, bool by_itself = false);
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);
@@ -179,9 +175,6 @@ class PlayerScreen : public wnk::ui::Screen {
 
     std::unique_ptr<wnk::media::PlaybackController> controller_;
     std::vector<wnk::media::TrackInfo> tracks_;
-    std::vector<wnk::media::VideoVariant> variants_;  // the adaptive stream's qualities
-    player::PinnedQuality quality_;                     // picked in Tracks; reset for another link
-    int64_t reopen_at_us_ = wnk::media::kNoTime;        // where to continue after a quality change
     int external_sub_ = -1;  // index into subtitles_ when a plugin subtitle file is shown
     std::vector<std::shared_ptr<const wnk::media::SubtitleCue>> external_cues_;
     int64_t sub_delay_us_ = 0;     // positive: subtitles later

@@ -7,6 +7,7 @@
 #include "player/expected_runtime.hpp"
 #include "player/link_priority.hpp"
 #include "player/media_factory.hpp"
+#include "player/quality_choice.hpp"
 #include "settings/preferences.hpp"
 #include "settings/proxy_rules.hpp"
 #include "ui/theme/theme.hpp"
@@ -177,7 +178,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
     };
     tool("Sources", "link", "player.sources", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Sources); });
     tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_subtitles(ui); });
-    tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_tracks(ui); });
+    tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Tracks); });
     tool("Resize", "aspect", "player.resize", [this](Ui &ui) { next_resize(ui); });
     // isThereEpisodes: more than one episode in the list.
     tool("Episodes", "episodes", "player.episodes", [this](Ui &ui) { open_episodes(ui); }).set_visible(target_.episodes.size() > 1);
@@ -611,7 +612,6 @@ void PlayerScreen::play_link(Ui &ui, size_t index) {
         proxy_retry_index_ = index;
         proxy_retries_ = 0;
     }
-    if (index != current_) quality_ = {};  // a track override belongs to one stream
     current_ = index;
     skip_->set_visible(false);
     playback_start_ms_ = 0;
@@ -728,7 +728,6 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     WNK_LOGI(kCat, "playing link %zu: %s %s (%s)", current_, link.name.c_str(), runtime::quality_label(link.quality).c_str(),
              player::is_adaptive(link) ? "adaptive" : "ffmpeg");
     tracks_.clear();
-    variants_.clear();
     loading_view_->set_visible(false);
     bar_->set_visible(true);
     source_ = link_source(link);
@@ -739,7 +738,7 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     }
     // The link's probe opened it already, or is opening it: that open is the player's (probed_source).
     std::shared_ptr<player::ProbeOpening> opening;
-    if (!quality_.pinned() && link.audio_tracks.empty()) opening = probes_.take_opening(current_, proxy);
+    if (link.audio_tracks.empty()) opening = probes_.take_opening(current_, proxy);
     if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
     std::unique_ptr<MediaSource> source;
     if (opening) {
@@ -747,7 +746,7 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
         source = std::make_unique<player::ProbedSource>(std::move(opening));
     } else {
         source = player::make_source(link, link_transport(proxy), s_.device, settings::preferred_max_height(*s_.settings),
-                                     quality_, settings::prefer_dolby_vision(*s_.settings));
+                                     {}, settings::prefer_dolby_vision(*s_.settings));
     }
     controller_ = std::make_unique<PlaybackController>(std::move(source), player::make_backend(s_.device),
                                                        s_.ctx->dispatcher(), PlaybackOptions{});
@@ -999,6 +998,7 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     // The remote's colour keys open the panel's tabs, in their order (red: Sources, the fork's S key),
     // and close it again.
     const auto tab = e.action == Action::Red      ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
+                     : e.action == Action::Green  ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Tracks)
                                                   : std::nullopt;
     if (tab && started_) {
         if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == *tab) close_panel(ui, false);
@@ -1122,7 +1122,19 @@ void PlayerScreen::update(Ui &ui, float dt) {
         }
     }
     if (current_ < links_.size() && (detected_quality_.resolution.empty() || (s.format.video && s.format.video->width > 0))) {
-        populate_quality_badges(links_[current_], &s);
+        // An adaptive link's badge follows the rendition on screen, not the one the decoder was loaded with.
+        const VideoRendition *on_screen = nullptr;
+        for (const VideoRendition &r : s.video_renditions) {
+            if (r.playing && r.width > 0 && r.height > 0) on_screen = &r;
+        }
+        if (on_screen != nullptr && s.format.video) {
+            PlaybackSnapshot shown = s;
+            shown.format.video->width = on_screen->width;
+            shown.format.video->height = on_screen->height;
+            populate_quality_badges(links_[current_], &shown);
+        } else {
+            populate_quality_badges(links_[current_], &s);
+        }
     }
     const bool busy = s.state == PlayState::Opening || s.state == PlayState::Seeking || s.buffering;
     if (busy || s.state == PlayState::Playing) {
@@ -1228,6 +1240,18 @@ void PlayerScreen::close_panel(Ui &ui, bool show_bar) {
 }
 
 player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
+    if (tab == PlayerPanel::Tab::Tracks) {
+        player::TracksInput in;
+        if (controller_) {
+            const PlaybackSnapshot snap = controller_->snapshot();
+            in.renditions = snap.video_renditions;
+            in.pinned = snap.video_rendition_pinned;
+            in.tracks = snap.info.tracks;
+            in.video_track = snap.video_track;
+            in.audio_track = snap.audio_track;
+        }
+        return player::tracks_page(in);
+    }
     player::SourcesInput in;
     in.links = links_;
     for (size_t i = 0; i < links_.size(); i++) in.probes.push_back(probes_.at(i));
@@ -1243,6 +1267,13 @@ player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
 void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
     if (const size_t i = player::source_index(key); i < links_.size()) {
         choose_source(ui, i);
+    } else if (key == "quality.auto") {
+        choose_quality(ui, -1);
+    } else if (const int q = player::key_number(key, "quality."); q >= 0) {
+        choose_quality(ui, q);
+    } else if (const int a = player::key_number(key, "audio."); a >= 0 && controller_) {
+        WNK_LOGI(kCat, "player: audio track %d", a);
+        controller_->set_audio_track(a);
     }
 }
 
@@ -1397,18 +1428,6 @@ int64_t PlayerScreen::seek_us(bool controls_hidden) const {
     return (s > 0 && s <= 600 ? s : 10) * 1000000LL;
 }
 
-namespace {
-// "1080p · 5.2 Mbps", as CloudStream names a video track by its height (and bitrate when sizes repeat).
-std::string variant_name(const VideoVariant &v) {
-    char rate[32];
-    std::snprintf(rate, sizeof rate, "%.1f Mbps", static_cast<double>(v.bandwidth) / 1e6);
-    std::string name = v.height > 0 ? std::to_string(v.height) + "p" : std::string("Unknown size");
-    if (v.frame_rate > 30.5) name += std::to_string(static_cast<int>(v.frame_rate + 0.5));
-    if (v.bandwidth > 0) name += std::string(" · ") + rate;
-    return name;
-}
-}  // namespace
-
 void PlayerScreen::place_video() {
     if (!controller_) return;
     const wnk::Rect area = player::video_area(resize_, video_aspect_, {0, 0, 1920, 1080});
@@ -1427,77 +1446,14 @@ void PlayerScreen::next_resize(Ui &ui) {
     ui.toast(player::resize_name(resize_), 1500);
 }
 
-void PlayerScreen::open_tracks(Ui &ui) {
+void PlayerScreen::choose_quality(Ui &ui, int index) {
     if (!controller_) return;
-    const PlaybackSnapshot snap = controller_->snapshot();
-    auto d = std::make_unique<GlassDialog>("Tracks");
-    Dialog *dlg = d.get();
-    auto &list = d->add_list();
-    View *focus = nullptr;
-    // Video: the stream's qualities. The TV's panel limits what is offered (as the automatic choice).
-    const int cap = s_.device.uhd_panel == true ? 2160 : 1080;
-    std::vector<VideoVariant> shown;
-    for (const VideoVariant &v : variants_) {
-        if (v.height <= cap) shown.push_back(v);
-    }
-    list.add<Label>("Video").set_bold(true);
-    if (shown.size() > 1) {
-        const TrackInfo *playing = snap.info.best(TrackType::Video);
-        auto &autob = list.add<SheetRow>(
-            "Auto", !quality_.pinned() && playing && playing->height > 0 ? "Now " + std::to_string(playing->height) + "p" : "",
-            [this, dlg](Ui &u) {
-                dlg->dismiss(u);
-                if (quality_.pinned()) set_quality(u, {});
-            });
-        autob.set_checked(!quality_.pinned());
-        autob.name = "tracks.video.auto";
-        if (!quality_.pinned()) focus = &autob;
-        for (size_t i = 0; i < shown.size(); ++i) {
-            const VideoVariant v = shown[i];
-            const bool on = quality_.pinned() && quality_.height == v.height && quality_.bandwidth == v.bandwidth;
-            auto &b = list.add<SheetRow>(variant_name(v), "", [this, dlg, v](Ui &u) {
-                dlg->dismiss(u);
-                const player::PinnedQuality q{v.height, v.bandwidth};
-                if (q.height != quality_.height || q.bandwidth != quality_.bandwidth) set_quality(u, q);
-            });
-            b.set_checked(on);
-            b.name = "tracks.video." + std::to_string(i);
-            if (on) focus = &b;
-        }
-    } else {
-        list.add<Label>("This stream has one quality. Other qualities may be listed under Sources.").set_muted(true).set_max_lines(3);
-    }
-    list.add<Label>("Audio").set_bold(true).set_padding({0, 18, 0, 0});
-    size_t count = 0;
-    for (const TrackInfo &t : tracks_) {
-        if (t.type != TrackType::Audio) continue;
-        ++count;
-        const int index = t.index;
-        auto &b = list.add<SheetRow>(track_name(t), "",
-                                       [this, dlg, index](Ui &u) {
-                                           if (controller_) controller_->set_audio_track(index);
-                                           dlg->dismiss(u);
-                                       });
-        b.set_checked(index == snap.audio_track);
-        b.name = "tracks.audio." + std::to_string(count - 1);
-        if (!focus) focus = &b;
-    }
-    if (count == 0) list.add<Label>("No audio tracks to choose from.").set_muted(true);
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-    if (focus) ui.focus(focus);
-}
-
-void PlayerScreen::set_quality(Ui &ui, player::PinnedQuality q) {
-    if (current_ >= links_.size() || !controller_) return;
-    WNK_LOGI(kCat, "player: quality %s", q.pinned() ? (std::to_string(q.height) + "p").c_str() : "auto");
-    const int64_t at = controller_->snapshot().position_us;
-    quality_ = q;
-    reopen_at_us_ = at;
-    save_position();
-    const std::string proxy = proxy_in_use_, country = proxy_country_;
-    stop_playback();  // the decoder is released before the new player asks for it
-    open_link(ui, links_[current_], proxy, country);
+    const std::vector<VideoRendition> list = controller_->snapshot().video_renditions;
+    controller_->set_video_rendition(index);
+    const std::string label = index < 0 ? std::string("Auto") : player::quality_label(list, index);
+    WNK_LOGI(kCat, "player: quality %s", label.c_str());
+    // A rendition switch lands at the next segment boundary of what is being read, a few seconds on.
+    ui.toast(index < 0 ? "Quality: Auto" : "Quality: " + label + " from the next segment", 3000);
 }
 
 void PlayerScreen::save_position() {
