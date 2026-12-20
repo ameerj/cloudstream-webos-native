@@ -693,7 +693,9 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
         case Action::Rewind: controller_->seek_relative(-seek_us(hidden)); return true;
         case Action::FastForward: controller_->seek_relative(seek_us(hidden)); return true;
         case Action::Confirm:
-            if (!hidden) return false;
+            // OK on the progress bar (when not scrubbing, which OK ends) pauses or resumes, as with
+            // the bar hidden.
+            if (!hidden && ui.focused() != progress_) return false;
             if (e.phase == Phase::Press) controller_->toggle_pause();
             return true;
         case Action::Left:
