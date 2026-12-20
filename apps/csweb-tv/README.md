@@ -126,7 +126,11 @@ the comment at the top of each screen names the classes. Known differences:
   reference, orange when not), DV/HDR/Atmos and "Starting…", "Playing now", "Failed" or "Not
   supported (…)"; sources of another length are apart under "Different video" with the length
   expected, those that cannot play last, and the expected length heads the list. Rows update as links
-  arrive and lengths are read. A source picked there plays from where the playing one was. While the panel is open, subtitles are centred in the picture left of it.
+  arrive and lengths are read. A source picked there plays from where the playing one was. While
+  links load, the loading screen shows the same list beside it, without tabs (Right goes there from
+  Skip loading, OK plays a source at once); when playback starts from the loading screen the panel
+  stays over the video showing that source starting and closes 1.5 s after the first frame unless a
+  key was pressed in it. While the panel is open, subtitles are centred in the picture left of it.
   The Subtitles tab also offers Off, the plugin's files, the stream's tracks and Sync.
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's

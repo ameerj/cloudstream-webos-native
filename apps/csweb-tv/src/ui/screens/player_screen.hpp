@@ -236,6 +236,7 @@ class PlayerScreen : public wnk::ui::Screen {
     // The side panel, and the bar button focus goes back to when it closes.
     PlayerPanel *panel_ = nullptr;
     wnk::ui::View *panel_return_ = nullptr;
+    bool close_after_start_ = false;     // it showed the first link starting: closes once that plays
 
     // The quality tags, top right: at the start of the video and with the controls
     wnk::ui::Row *starter_hud_ = nullptr;
