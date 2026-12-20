@@ -65,12 +65,6 @@ std::string host_of(const std::string &url) {
     return host;
 }
 
-std::string track_name(const TrackInfo &t) {
-    std::string name = !t.title.empty() ? t.title : !t.language.empty() && t.language != "und" ? t.language : "Track " + std::to_string(t.index);
-    if (!t.codec_label.empty()) name += " (" + t.codec_label + ")";
-    return name;
-}
-
 constexpr float kTopTextW = 1300;  // clear of the quality tags
 
 // The kit's, in white: the accent is hard to see over a dark picture.
@@ -177,7 +171,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
         return b;
     };
     tool("Sources", "link", "player.sources", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Sources); });
-    tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_subtitles(ui); });
+    tool("Subtitles", "subtitles", "player.subtitles", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Subtitles); });
     tool("Tracks", "audio", "player.tracks", [this](Ui &ui) { open_panel(ui, PlayerPanel::Tab::Tracks); });
     tool("Resize", "aspect", "player.resize", [this](Ui &ui) { next_resize(ui); });
     // isThereEpisodes: more than one episode in the list.
@@ -249,6 +243,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
 }
 
 PlayerScreen::~PlayerScreen() {
+    subtitle_download_.cancel();
     probes_.cancel();
     if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
     runtime_cancel_.cancel();
@@ -316,7 +311,9 @@ void PlayerScreen::search_changed(bool tell) {
         WNK_LOGD(kCat, "link: %s %s %s from %s", l.name.c_str(), runtime::quality_label(l.quality).c_str(),
                  l.link_type.c_str(), host_of(l.url).c_str());
     }
+    const bool new_files = subtitles_taken_ < search_->subtitles().size();
     for (; subtitles_taken_ < search_->subtitles().size(); subtitles_taken_++) subtitles_.push_back(search_->subtitles()[subtitles_taken_]);
+    if (new_files && playback_start_ms_ > 0) auto_select_subtitles();
     if (more) links_changed();
     if (links_.empty() && !search_->check().empty()) loading_text_->set_text(search_->check());
     if (!search_->done()) return;
@@ -789,7 +786,7 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
                 }
             }
             tracks_ = snap.info.tracks;
-            if (external_sub_ < 0) {
+            if (!subtitles_off_ && external_sub_ < 0) {
                 for (const TrackInfo &t : tracks_) {
                     if (t.type == TrackType::Subtitle && t.subtitle != SubtitleKind::None && t.is_default) {
                         controller_->set_subtitle_track(t.index);
@@ -999,6 +996,7 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     // and close it again.
     const auto tab = e.action == Action::Red      ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Sources)
                      : e.action == Action::Green  ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Tracks)
+                     : e.action == Action::Yellow ? std::optional<PlayerPanel::Tab>(PlayerPanel::Tab::Subtitles)
                                                   : std::nullopt;
     if (tab && started_) {
         if (panel_->shown() && panel_->tabs_shown() && panel_->tab() == *tab) close_panel(ui, false);
@@ -1240,6 +1238,16 @@ void PlayerScreen::close_panel(Ui &ui, bool show_bar) {
 }
 
 player::PanelPage PlayerScreen::panel_page(PlayerPanel::Tab tab) const {
+    if (tab == PlayerPanel::Tab::Subtitles) {
+        player::SubtitlesInput in;
+        in.files = subtitles_;
+        in.file_shown = external_sub_;
+        in.file_loading = sub_loading_;
+        in.tracks = tracks_;
+        in.track_shown = controller_ ? controller_->subtitle_track() : -1;
+        in.delay_us = sub_delay_us_;
+        return player::subtitles_page(in);
+    }
     if (tab == PlayerPanel::Tab::Tracks) {
         player::TracksInput in;
         if (controller_) {
@@ -1274,6 +1282,14 @@ void PlayerScreen::panel_choice(Ui &ui, const std::string &key) {
     } else if (const int a = player::key_number(key, "audio."); a >= 0 && controller_) {
         WNK_LOGI(kCat, "player: audio track %d", a);
         controller_->set_audio_track(a);
+    } else if (key == "subs.off") {
+        select_embedded_subtitle(-1);
+    } else if (const int f = player::key_number(key, "subs.file."); f >= 0) {
+        select_external_subtitle(ui, static_cast<size_t>(f));
+    } else if (const int t = player::key_number(key, "subs.track."); t >= 0) {
+        if (controller_) select_embedded_subtitle(t);
+    } else if (key == "subs.sync") {
+        open_subtitle_delay(ui);
     }
 }
 
@@ -1298,50 +1314,21 @@ void PlayerScreen::choose_source(Ui &ui, size_t i) {
     play_link(ui, i);
 }
 
-void PlayerScreen::open_subtitles(Ui &ui) {
-    auto d = std::make_unique<GlassDialog>("Subtitles");
-    Dialog *dlg = d.get();
-    auto &list = d->add_list();
-    const int embedded = controller_ ? controller_->subtitle_track() : -1;
-    list.add<SheetRow>("Off", "", [this, dlg](Ui &u) {
-        external_sub_ = -1;
-        if (controller_) controller_->set_subtitle_track(-1);
-        dlg->dismiss(u);
-    }).set_checked(external_sub_ < 0 && embedded < 0);
-    for (size_t i = 0; i < subtitles_.size(); i++) {
-        const auto &sub = subtitles_[i];
-        list.add<SheetRow>(sub.lang.empty() ? "Subtitle " + std::to_string(i + 1) : sub.lang, "From the source",
-                             [this, dlg, i](Ui &u) {
-                                 dlg->dismiss(u);
-                                 select_external_subtitle(u, i);
-                             })
-            .set_checked(external_sub_ == static_cast<int>(i))
-            .name = "subs.file." + std::to_string(i);
-    }
-    for (const TrackInfo &t : tracks_) {
-        if (t.type != TrackType::Subtitle || t.subtitle == SubtitleKind::None) continue;
-        const int index = t.index;
-        list.add<SheetRow>(track_name(t), "In the video",
-                             [this, dlg, index](Ui &u) {
-                                 external_sub_ = -1;
-                                 if (controller_) controller_->set_subtitle_track(index);
-                                 dlg->dismiss(u);
-                             })
-            .set_checked(external_sub_ < 0 && embedded == index)
-            .name = "subs.track." + std::to_string(index);
-    }
-    View *current = nullptr;
-    for (const auto &v : list.children()) {
-        if (static_cast<SheetRow *>(v.get())->checked()) current = v.get();
-    }
-    d->add_button("Sync", [this](Ui &u) { open_subtitle_delay(u); });
-    d->add_button("Close");
-    ui.show_dialog(std::move(d));
-    if (current) ui.focus(current);
+void PlayerScreen::select_embedded_subtitle(int track) {
+    subtitle_download_.cancel();  // a late file must not override Off or the new track
+    sub_loading_ = -1;
+    external_sub_ = -1;
+    external_cues_.clear();
+    subtitles_off_ = track < 0;
+    subs_auto_done_ = true;
+    if (controller_) controller_->set_subtitle_track(track);
 }
 
 void PlayerScreen::select_external_subtitle(Ui &ui, size_t index, bool by_itself) {
     if (index >= subtitles_.size() || !s_.http) return;
+    if (sub_loading_ == static_cast<int>(index)) return;
+    subtitle_download_.cancel();
+    subtitle_download_ = wnk::async::CancellationSource();
     wnk::net::HttpRequest req;
     req.url = core::canonical_http_url(subtitles_[index].url);
     req.max_response_bytes = 8u << 20;
@@ -1356,8 +1343,11 @@ void PlayerScreen::select_external_subtitle(Ui &ui, size_t index, bool by_itself
     }
     if (!own_agent) req.headers.emplace_back("User-Agent", player::kCloudStreamUserAgent);
     if (!by_itself) ui.toast("Loading subtitles…", 1500);
-    const bool sent = s_.http->send(req, {}, life_.weak(), [this, index](wnk::net::HttpResponse res) {
+    subs_auto_done_ = true;
+    sub_loading_ = static_cast<int>(index);
+    const bool sent = s_.http->send(req, subtitle_download_.token(), life_.weak(), [this, index](wnk::net::HttpResponse res) {
         Ui *u = this->ui();
+        sub_loading_ = -1;
         if (!res.ok()) {
             if (u) u->toast("Subtitles could not be downloaded.");
             return;
@@ -1372,10 +1362,14 @@ void PlayerScreen::select_external_subtitle(Ui &ui, size_t index, bool by_itself
         external_cues_.clear();
         for (auto &c : cues) external_cues_.push_back(std::make_shared<const SubtitleCue>(std::move(c)));
         external_sub_ = static_cast<int>(index);
+        subtitles_off_ = false;
         if (controller_) controller_->set_subtitle_track(-1);
         WNK_LOGI(kCat, "subtitle file %zu: %zu cues", index, external_cues_.size());
     });
-    if (!sent) ui.toast("Subtitles could not be downloaded.");
+    if (!sent) {
+        sub_loading_ = -1;
+        ui.toast("Subtitles could not be downloaded.");
+    }
 }
 
 void PlayerScreen::auto_select_subtitles() {
@@ -1402,11 +1396,17 @@ void PlayerScreen::auto_select_subtitles() {
             return;
         }
     }
+    // Auto-start can beat the provider's subtitle events. Retry only if nothing matched and the
+    // viewer has not made a choice (including Off).
+    if (loading_) subs_auto_done_ = false;
 }
 
 void PlayerScreen::open_subtitle_delay(Ui &ui) {
-    // CloudStream's subtitle offset: positive shows each line later, negative earlier.
+    // CloudStream's subtitle offset: positive shows each line later, negative earlier. Beside the panel,
+    // over the video, which plays on with the subtitles moving as the delay changes.
     auto d = std::make_unique<GlassDialog>("Subtitle sync", "Left and Right move the subtitles by a tenth of a second: positive shows them later, negative earlier.");
+    d->set_scrim(false);
+    d->anchor_top_right({1920.0f - PlayerPanel::kWidth - 24, 60.0f});
     auto &slider = d->body().add<Slider>("Delay", -10.0f, 10.0f, 0.1f, static_cast<float>(sub_delay_us_) / 1e6f,
                                          [this](Ui &, float v) { sub_delay_us_ = std::llround(v * 10.0f) * 100000; });
     slider.set_format([](float v) {
@@ -1416,6 +1416,7 @@ void PlayerScreen::open_subtitle_delay(Ui &ui) {
     });
     slider.set_width(Dim::fixed(GlassDialog::kContentWidth));
     slider.name = "subs.delay";
+    style_form_rows(d->body());
     Slider *sp = &slider;
     d->add_button("Reset", [this](Ui &) { sub_delay_us_ = 0; });
     d->add_button("Done");

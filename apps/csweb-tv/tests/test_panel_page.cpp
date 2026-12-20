@@ -213,3 +213,34 @@ TEST("quality: a file has its one picture; audio tracks are listed with the play
     CHECK_EQ(key_number("audio.2", "audio."), 2);
     CHECK_EQ(key_number("quality.auto", "quality."), -1);
 }
+TEST("subtitles: off, the provider's files, the video's tracks, then sync; the one shown checked") {
+    SubtitlesInput in;
+    in.files = {csweb::runtime::Subtitle{"English", "https://example.com/en.vtt", {}},
+                csweb::runtime::Subtitle{"", "https://example.com/2.srt", {}}};
+    wnk::media::TrackInfo text = track(3, wnk::media::TrackType::Subtitle, "", "subrip");
+    text.language = "eng";
+    text.subtitle = wnk::media::SubtitleKind::Text;
+    wnk::media::TrackInfo undecodable = track(4, wnk::media::TrackType::Subtitle, "Signs", "foo");
+    in.tracks = {track(0, wnk::media::TrackType::Video, "", "h264"), text, undecodable};
+    PanelPage p = subtitles_page(in);
+    CHECK(keys(p) == (std::vector<std::string>{"subs.off", "subs.files", "subs.file.0", "subs.file.1", "subs.tracks",
+                                               "subs.track.3", "subs.more", "subs.sync"}));
+    CHECK(p.rows[0].mark == PanelRow::Mark::Check && p.focus == "subs.off" && p.context == "Off");
+    CHECK_EQ(find(p, "subs.file.1")->title, std::string("Subtitle 2"));
+    CHECK_EQ(find(p, "subs.track.3")->title, std::string("eng"));
+    CHECK(find(p, "subs.sync")->kind == PanelRow::Kind::Action);
+
+    in.file_loading = 1;
+    in.track_shown = 3;
+    in.delay_us = 500000;
+    p = subtitles_page(in);
+    CHECK(find(p, "subs.file.1")->busy && find(p, "subs.file.1")->detail == "Loading\xE2\x80\xA6");
+    CHECK(find(p, "subs.track.3")->mark == PanelRow::Mark::Check && p.focus == "subs.track.3");
+    CHECK(p.rows[0].mark == PanelRow::Mark::None);
+    CHECK_EQ(find(p, "subs.sync")->detail, std::string("+0.5 s (later)"));
+    CHECK_EQ(p.context, std::string("Showing eng  \xC2\xB7  delay +0.5 s"));
+
+    in.file_shown = 0;  // a file shown wins over the track the stream had on
+    p = subtitles_page(in);
+    CHECK(find(p, "subs.file.0")->mark == PanelRow::Mark::Check && find(p, "subs.track.3")->mark == PanelRow::Mark::None);
+}

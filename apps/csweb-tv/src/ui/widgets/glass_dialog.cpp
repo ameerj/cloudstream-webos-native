@@ -110,7 +110,9 @@ void GlassDialog::layout_content(Ui &ui, const wnk::Rect &c) {
         return;
     }
     // From the top, so a list that changes while it is open does not move its title.
-    panel.layout(ui, {c.x + c.w - room.w - kMargin, c.y + kMargin, room.w, h});
+    const float right = anchor_.x > 0 ? anchor_.x : c.right() - kMargin;
+    const float top = anchor_.x > 0 ? anchor_.y : c.y + kMargin;
+    panel.layout(ui, {right - room.w, top, room.w, h});
 }
 
 void GlassDialog::update(Ui &ui, float dt) {
@@ -124,7 +126,7 @@ void GlassDialog::draw(Ui &ui) {
     const View &panel = *children().front();
     const float t = panel.opacity();
     const Theme &th = ui.theme();
-    ui.renderer().fill_rect(frame(), ui.fade(th.scrim.with_alpha(th.scrim.a * t)));
+    if (scrim_) ui.renderer().fill_rect(frame(), ui.fade(th.scrim.with_alpha(th.scrim.a * t)));
     const wnk::Rect f = panel.frame();
     ui.renderer().fill_rect({f.x + panel.translation().x, f.y, f.w, f.h}, ui.fade(theme::kPanel.with_alpha(t)), kCorner);
 }

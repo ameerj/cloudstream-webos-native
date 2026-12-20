@@ -293,4 +293,71 @@ PanelPage tracks_page(const TracksInput &in) {
     return page;
 }
 
+PanelPage subtitles_page(const SubtitlesInput &in) {
+    using wnk::media::SubtitleKind;
+    using wnk::media::TrackInfo;
+    using wnk::media::TrackType;
+    PanelPage page;
+    std::string showing;
+    PanelRow off;
+    off.key = "subs.off";
+    off.title = "Off";
+    const bool none = in.file_shown < 0 && in.track_shown < 0;
+    off.mark = none ? PanelRow::Mark::Check : PanelRow::Mark::None;
+    page.rows.push_back(off);
+    page.focus = off.key;
+
+    if (!in.files.empty()) page.rows.push_back(header("subs.files", "From the provider"));
+    for (size_t i = 0; i < in.files.size(); i++) {
+        PanelRow r;
+        r.key = "subs.file." + std::to_string(i);
+        r.title = in.files[i].lang.empty() ? "Subtitle " + std::to_string(i + 1) : in.files[i].lang;
+        if (static_cast<int>(i) == in.file_loading) {
+            r.detail = "Loading\xE2\x80\xA6";
+            r.busy = true;
+        }
+        if (static_cast<int>(i) == in.file_shown) {
+            r.mark = PanelRow::Mark::Check;
+            page.focus = r.key;
+            showing = r.title;
+        }
+        page.rows.push_back(r);
+    }
+
+    bool any_track = false;
+    for (const TrackInfo &t : in.tracks) {
+        if (t.type != TrackType::Subtitle || t.subtitle == SubtitleKind::None) continue;
+        if (!any_track) page.rows.push_back(header("subs.tracks", "In the video"));
+        any_track = true;
+        PanelRow r;
+        r.key = "subs.track." + std::to_string(t.index);
+        r.title = !t.title.empty() ? t.title : !t.language.empty() ? t.language : "Track " + std::to_string(t.index);
+        if (!t.title.empty() && !t.language.empty()) add(r.detail, t.language);
+        add(r.detail, upper(t.codec_label));
+        if (in.file_shown < 0 && t.index == in.track_shown) {
+            r.mark = PanelRow::Mark::Check;
+            page.focus = r.key;
+            showing = r.title;
+        }
+        page.rows.push_back(r);
+    }
+    if (in.files.empty() && !any_track) page.rows.push_back(info("subs.none", "No subtitles for this video"));
+
+    // CloudStream's subtitle offset: positive shows each line later, negative earlier.
+    char delay[32];
+    std::snprintf(delay, sizeof delay, "%+.1f s", static_cast<double>(in.delay_us) / 1e6);
+    page.rows.push_back(header("subs.more", ""));
+    PanelRow sync;
+    sync.kind = PanelRow::Kind::Action;
+    sync.key = "subs.sync";
+    sync.title = "Sync";
+    sync.detail = in.delay_us == 0 ? std::string("In time with the video")
+                                   : std::string(delay) + (in.delay_us > 0 ? " (later)" : " (earlier)");
+    page.rows.push_back(sync);
+
+    page.context = showing.empty() ? std::string("Off") : "Showing " + showing;
+    if (in.delay_us != 0) add(page.context, std::string("delay ") + delay);
+    return page;
+}
+
 }  // namespace csweb::player

@@ -116,7 +116,6 @@ class PlayerScreen : public wnk::ui::Screen {
     void show_controls();
     void update_controls(bool visible, float dt);  // fades and slides them
     std::string info_text(bool live) const;         // episode, source, when it ends
-    void open_subtitles(wnk::ui::Ui &ui);
     void next_resize(wnk::ui::Ui &ui);  // CloudStream's resize button: Fit, Stretch, Zoom
     void place_video();                 // the video's area for the mode and the picture's shape
     // The side panel over the video (ui/widgets/player_panel): opens on `tab`, closes again (focus back
@@ -129,6 +128,7 @@ class PlayerScreen : public wnk::ui::Screen {
     void choose_source(wnk::ui::Ui &ui, size_t index);
     void choose_quality(wnk::ui::Ui &ui, int index);  // a video rendition; -1: automatic
     void select_external_subtitle(wnk::ui::Ui &ui, size_t index, bool by_itself = false);
+    void select_embedded_subtitle(int track);  // -1 turns off both embedded and file subtitles
     void auto_select_subtitles();
     void open_subtitle_delay(wnk::ui::Ui &ui);
     int64_t seek_us(bool controls_hidden) const;
@@ -176,6 +176,9 @@ class PlayerScreen : public wnk::ui::Screen {
     std::unique_ptr<wnk::media::PlaybackController> controller_;
     std::vector<wnk::media::TrackInfo> tracks_;
     int external_sub_ = -1;  // index into subtitles_ when a plugin subtitle file is shown
+    int sub_loading_ = -1;   // index into subtitles_ of the file being downloaded
+    wnk::async::CancellationSource subtitle_download_;
+    bool subtitles_off_ = false;  // explicit Off survives a new decoder/source for this video
     std::vector<std::shared_ptr<const wnk::media::SubtitleCue>> external_cues_;
     int64_t sub_delay_us_ = 0;     // positive: subtitles later
     bool subs_auto_done_ = false;  // auto-select ran (once per player)

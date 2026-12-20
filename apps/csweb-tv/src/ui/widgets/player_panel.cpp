@@ -28,7 +28,8 @@ struct TabInfo {
     const char *label;
 };
 constexpr TabInfo kTabs[] = {{PlayerPanel::Tab::Sources, "Sources"},
-                             {PlayerPanel::Tab::Tracks, "Tracks"}};
+                             {PlayerPanel::Tab::Tracks, "Tracks"},
+                             {PlayerPanel::Tab::Subtitles, "Subtitles"}};
 
 const char *const kHints = "Left/Right  tabs    OK  choose    Back  close";
 const char *const kLoadingHints = "OK  play this source now";
