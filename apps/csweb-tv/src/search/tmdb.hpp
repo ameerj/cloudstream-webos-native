@@ -11,7 +11,7 @@
 
 namespace csweb::search {
 
-// `path` as "search/multi"; the parameters follow the key, encoded as OkHttp's addQueryParameter does.
+// `path` as "search/multi", optionally with an encoded query; extra parameters follow the key.
 std::string tmdb_url(const std::string &path, const std::vector<std::pair<std::string, std::string>> &params = {});
 
 // A name as lower-case words without accents, punctuation and doubled letters, for comparing.
