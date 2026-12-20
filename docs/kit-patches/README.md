@@ -1,13 +1,26 @@
 # Kit patches
 
-The project builds on Native App Kit `7b87546fada139995f04a09170860b6aef8b0575` (upstream `main`,
-moved to 2026-12-18) with no patches. `external/webos-native-app-kit` is a checkout of that commit with
-any `*.patch` files here applied (none now), made or checked by `tools/fetch-kit.sh` (which holds the
-pinned commit; CI uses it too):
+The project builds on Native App Kit `7b87546fada139995f04a09170860b6aef8b0575` (CSWeb TV 1.1.0,
+2026-12-18) with this project's patches listed below applied on top. `external/webos-native-app-kit` is a
+checkout of that commit plus the `*.patch` files here, in name order, made or checked by
+`tools/fetch-kit.sh` (which holds the pinned commit; CI uses it too):
 
     tools/fetch-kit.sh
 
-Earlier the project carried six patches on `e10f35ecd6e27987cc866b28caea6be66a023fcc`. All six were
+It applies the patches with `git am` under a fixed committer identity and the patches' own dates, so
+every checkout gets the same commit ids. A checkout that already is the pinned commit plus exactly these
+patches (compared by patch id, so the same commits made by hand count too) is left as it is; one at the
+pinned commit alone gets them applied; any other is moved to the pinned commit and patched, but only if
+it has no local changes; patches that do not apply leave it at the pinned commit with an error.
+
+| Note | Change | Upstream |
+|---|---|---|
+
+From kit `5f91c56` to `c8eec8b` the project built on upstream commits without local
+changes; the notes below are the record of the patches before that, and of later changes made
+upstream directly.
+
+Before that the project carried six patches on `e10f35ecd6e27987cc866b28caea6be66a023fcc`. All six were
 offered upstream on 2026-10-20 as separate pull requests (one commit each, with extra tests and guide
 updates, checked with `tools/test.sh` host-debug and host-asan; 0006 also under ThreadSanitizer) and
 were merged:
@@ -26,8 +39,10 @@ The notes stay as the record of why each change was needed and how it was tested
 history. The upstream versions differ slightly from them: 0001 lives in `cmake/ExtraApps.cmake` with
 path checks, 0002's CMake comment is more precise, and every one has more tests.
 
-A future kit change goes here again as `NNNN-name.md` + `NNNN-name.patch` against the commit above,
-and upstream as a pull request.
+A kit change goes here as `NNNN-name.md` + `NNNN-name.patch` (`git format-patch --zero-commit
+--no-signature --no-numbered` from the pinned commit, one patch per kit commit, numbered on from the last
+one), and upstream as a pull request. When upstream has merged them, the pin moves past them and the
+`*.patch` files go (the notes stay).
 
 ## Later upstream changes from this project
 
@@ -38,13 +53,6 @@ and upstream as a pull request.
 | Live DASH follows new segments by the clock between MPD updates and keeps every rendition of the bitrate ladder listed (stalls with dropped frames, and switches landing up to 30 s in the past, on the LG C1; test stream: `tools/abr-test/`, project PR #7) | https://github.com/Native-Webos/webos-native-app-kit/pull/9 | `937da4f` |
 | The controller reads the source on its own thread, so a waiting read no longer starves the decoder; it pauses the backend and the clock to buffer when a stream runs dry instead of letting Starfish drop every late frame; live DASH joins behind the edge of every rendition by its longest segments (stutter and dropped frames on live DASH, LG C1) | https://github.com/Native-Webos/webos-native-app-kit/pull/10 | `5b07b2d` |
 | The controller fails on a backend error instead of playing on over a black picture, names the call a stuck playback thread is in, and reports a seek's target as the position until it is on screen (issues #15 and #18; [0007](0007-backend-error-seek-target.md)) | https://github.com/Native-Webos/webos-native-app-kit/pull/12 | `7fe49ab` |
-
-Kit `96b0388` (2026-12-16, issue #61) follows live DASH from Period to Period and by segment time; see
-[0008](0008-dash-live-by-time.md).
-
-Kit `a487bdc` (moved to 2026-12-16 from `ff3011e`) plays through Starfish on webOS 1 and 2, loads
-libcurl by its older SONAMEs (locking OpenSSL 1.0), fails SDL's exported window where the compositor
-has none, and keeps `libgcc_s` out of apps built with the NDK's gcc 16. Host tests: 144/144.
 
 Kit `8e4f9f7` (2026-11-18, issue #39) joins live DASH as ExoPlayer's `DashMediaSource` does: the
 ServiceDescription latency target, else `suggestedPresentationDelay`, else 30 s, but never closer
