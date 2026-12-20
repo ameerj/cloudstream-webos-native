@@ -39,6 +39,7 @@ class SniffingSource final : public wnk::media::MediaSource {
     }
     Read read(wnk::media::Packet *out, std::string *error) override { return active()->read(out, error); }
     bool seek(int64_t pts_us, std::string *error) override { return active()->seek(pts_us, error); }
+    void hint_position(int64_t pts_us) override { active()->hint_position(pts_us); }
     void interrupt() override;
     void reset_interrupt() override;
     bool set_speed(double speed, std::string *why) override { return active()->set_speed(speed, why); }
