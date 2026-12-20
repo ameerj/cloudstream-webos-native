@@ -439,7 +439,8 @@ void DetailsScreen::show(Ui &ui) {
     more_->set_visible(!d.recommendations.empty());
     more_->set_items(d.recommendations.size(), [this](Ui &, size_t i) {
         const auto &it = details_.recommendations[i];
-        return std::make_unique<PosterCard>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string());
+        auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+        return card;
     });
     refresh_library();
     if (resume_on_load_) {

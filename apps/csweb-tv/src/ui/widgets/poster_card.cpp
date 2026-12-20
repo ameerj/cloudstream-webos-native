@@ -4,6 +4,7 @@
 #include "ui/widgets/art.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace csweb::ui {
 
@@ -14,6 +15,7 @@ constexpr float kTitleSize = theme::kLabel, kSubtitleSize = theme::kMicro;
 constexpr float kBarGap = 14, kBarHeight = 10;
 constexpr float kTextInset = 4;
 constexpr float kRadius = 22;
+constexpr float kInset = 10, kPadX = 9, kPadY = 3, kBadgeRadius = 8;
 // Focus: the picture grows this much on every side, then a gap and the ring, kPad in all.
 constexpr float kGrow = 6, kGap = 4, kRing = PosterCard::kPad - kGrow - kGap;
 }  // namespace
@@ -28,6 +30,13 @@ PosterCard::PosterCard(std::string title, std::string image_url, std::string sub
     subtitle_ = &add<Label>(std::move(subtitle));
     subtitle_->set_font_size(kSubtitleSize).set_color(theme::kTextSecondary);
 }
+
+PosterCard::PosterCard(std::string title, std::string image_url, int year, std::string subtitle, float aspect)
+    : PosterCard(std::move(title), std::move(image_url), std::move(subtitle), aspect) {
+    set_year(year);
+}
+
+void PosterCard::set_year(int year) { year_ = std::max(0, year); }
 
 PosterCard &PosterCard::set_progress(float p) {
     progress_ = p < 0 ? -1 : std::clamp(p, 0.0f, 1.0f);
@@ -49,7 +58,10 @@ PosterCard &PosterCard::set_person() {
 
 std::string PosterCard::accessible_text() const {
     if (!accessible_label.empty()) return accessible_label;
-    return subtitle_->text().empty() ? title_->text() : title_->text() + ", " + subtitle_->text();
+    std::string text = title_->text();
+    if (!subtitle_->text().empty()) text += ", " + subtitle_->text();
+    if (year_ > 0) text += ", " + std::to_string(year_);
+    return text;
 }
 
 wnk::Size PosterCard::measure_content(Ui &, wnk::Size available) {
@@ -100,6 +112,16 @@ void PosterCard::draw_over(Ui &ui) {
     }
     const float radius = person_ ? p.w * 0.5f : kRadius;
     round_corners(ui, p, radius, theme::kBackground);
+    if (!person_ && year_ > 0) {
+        auto &r = ui.renderer();
+        const std::string text = std::to_string(year_);
+        const wnk::render::TextStyle s{ui.theme().bold, theme::kMicro, ui.fade(theme::kText)};
+        const wnk::Rect b{p.x + kInset, p.y + kInset, r.measure_text(s, text) + kPadX * 2, r.line_height(s) + kPadY * 2};
+        if (b.w + kInset <= p.w && b.h + kInset <= p.h) {
+            r.fill_rect(b, ui.fade(theme::kBadge), kBadgeRadius);
+            r.draw_text(s, {b.x + kPadX, b.y + kPadY + r.ascent(s)}, text);
+        }
+    }
     if (grow_.value > 0) {
         const float out = kGap + kRing;
         ui.renderer().stroke_rect({p.x - out, p.y - out, p.w + out * 2, p.h + out * 2}, ui.fade(theme::kFocusFill.with_alpha(lit())), kRing, radius + out);

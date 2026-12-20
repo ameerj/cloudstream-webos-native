@@ -359,8 +359,8 @@ void HomeScreen::update_because() {
                             because_rail_->set_visible(any);
                             because_rail_->set_items(because_items_.size(), [this](Ui &, size_t i) {
                                 const auto &it = because_items_[i];
-                                return std::make_unique<PosterCard>(it.name, it.poster_url,
-                                                                    it.year > 0 ? std::to_string(it.year) : std::string());
+                                auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year);
+                                return card;
                             });
                             // The most recent show may have changed while this loaded.
                             update_because();
@@ -385,7 +385,7 @@ void HomeScreen::rebuild_resume() {
         if (r.show.live()) line = "Live";
         else if (line.empty() && at && at->duration_ms > at->position_ms)
             line = std::to_string(std::max<int64_t>(1, (at->duration_ms - at->position_ms) / 60000)) + " min left";
-        auto card = std::make_unique<PosterCard>(r.show.name, r.show.poster_url, line, kStillAspect);
+        auto card = std::make_unique<PosterCard>(r.show.name, r.show.poster_url, r.show.year, line, kStillAspect);
         card->set_seen(r.show.live() ? -1 : at ? library::visual_progress(*at) : 0);
         return card;
     });
@@ -790,10 +790,10 @@ HomeScreen::Row &HomeScreen::row_for(const std::string &name, bool horizontal) {
 
 void HomeScreen::rebuild_row(Row &row) {
     Row *raw = &row;
-    row.rail->set_items(row.items.size(), [raw](Ui &, size_t i) {
+    row.rail->set_items(row.items.size(), [this, raw](Ui &, size_t i) {
         const auto &it = raw->items[i];
-        return std::make_unique<PosterCard>(it.name, it.poster_url, it.year > 0 ? std::to_string(it.year) : std::string(),
-                                            raw->horizontal ? kStillAspect : 1.5f);
+        auto card = std::make_unique<PosterCard>(it.name, it.poster_url, it.year, std::string(), raw->horizontal ? kStillAspect : 1.5f);
+        return card;
     });
 }
 
