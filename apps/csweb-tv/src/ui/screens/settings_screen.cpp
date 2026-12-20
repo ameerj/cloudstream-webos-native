@@ -235,6 +235,10 @@ SettingsScreen::SettingsScreen(app::Services &s) : MenuScreen("Settings"), s_(s)
     player.add<Toggle>("Autoplay next episode", st->get_bool(settings::kAutoplayNext, true), [st](Ui &, bool on) {
         st->set(settings::kAutoplayNext, on);
     }).name = "settings.autoplay";
+    player.add<Toggle>("Hide sources of a different length", settings::hide_wrong_duration_sources(*st), [st](Ui &, bool on) {
+        st->set(settings::kHideWrongDuration, on);
+    }).set_description("Move mismatches to Different video once a matching source is found")
+      .name = "settings.hide_wrong_duration";
     choice_row(player, "Seek time with controls shown", seek_options(), seek_index(st->get_int(settings::kSeekOn, 10)),
                      [st](Ui &, int i) { st->set(settings::kSeekOn, kSeekValues[i]); })
         .name = "settings.seek_on";

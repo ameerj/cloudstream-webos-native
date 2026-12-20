@@ -20,6 +20,7 @@
 #pragma once
 
 #include "app/router.hpp"
+#include "player/link_choice.hpp"
 #include "player/link_priority.hpp"
 #include "player/media_factory.hpp"
 #include "player/link_probe.hpp"
@@ -67,6 +68,14 @@ class PlayerScreen : public wnk::ui::Screen {
     void search_changed(bool tell = true);  // tell: of an error, if it ended with one
     void links_changed();
     void start_best(wnk::ui::Ui &ui);
+    // What is known about the links, for choosing one (player/link_choice).
+    player::LinkChoice link_choice() const;
+    void pick_start(wnk::ui::Ui &ui, const player::LinkChoice &choice);
+    void start_pick(wnk::ui::Ui &ui, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick);
+    // "start: link 3 … (its length fits; …)", with the better ranked links passed over and why.
+    void log_pick(const char *what, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) const;
+    void update_skip();  // "Skip loading (n)"
+    void check_sources(wnk::ui::Ui &ui);
     void play_link(wnk::ui::Ui &ui, size_t index);
     // Opens `link` (links_[current_], or a torrent link turned into its local stream) in the player.
     void start_link(wnk::ui::Ui &ui, const runtime::Link &link);
@@ -77,6 +86,11 @@ class PlayerScreen : public wnk::ui::Screen {
     // Opens `link` in a new player, through `proxy` when not empty: a free one of `country`, or the
     // user's own when `country` is empty.
     void open_link(wnk::ui::Ui &ui, const runtime::Link &link, const std::string &proxy, const std::string &country);
+    // The player's transport, through `proxy` when not empty.
+    std::shared_ptr<wnk::net::HttpTransport> link_transport(const std::string &proxy) const;
+    // Link lengths (player/link_probe): the best links not probed yet start probing, a few at a time.
+    void schedule_probes();
+    void probe_done(size_t index, player::LinkProbe probe);
     // How long this episode or movie should be: the plugin's runtime, else TMDB's (player/expected_runtime).
     void look_up_runtime();
     void poll_torrent(wnk::ui::Ui &ui);  // the torrent's seeds, peers and speed on the control bar
@@ -118,10 +132,17 @@ class PlayerScreen : public wnk::ui::Screen {
     core::Signal::Subscription search_sub_;
     size_t taken_ = 0, subtitles_taken_ = 0;  // how much of what it found is in links_ and subtitles_
     bool begun_ = false;
+    player::LinkProbes probes_;  // each link's length and picture, by index into links_
     int64_t expected_ms_ = 0;    // the plugin's or TMDB's runtime, 0 unknown
     bool runtime_pending_ = false;  // TMDB has not answered yet (auto start waits for it before starting unchecked)
     wnk::async::CancellationSource runtime_cancel_;
+    bool auto_picked_ = false;       // the player chose the playing link itself (not the viewer)
+    int wrong_switches_ = 0;         // switches away from a link of another length, this episode
+    int64_t episode_start_ms_ = -1;  // where this episode resumed, for a link switched to
+    double start_wait_until_ms_ = 0;  // the first pick waits for lengths until then
     bool sources_dirty_ = false;     // lengths, links or failures changed: check_sources
+    int64_t logged_reference_ms_ = 0;
+    std::set<size_t> logged_hidden_;
     bool loading_ = true;
     bool started_ = false;   // a link was chosen (GeneratorPlayer.isPlayerActive)
     size_t current_ = SIZE_MAX;

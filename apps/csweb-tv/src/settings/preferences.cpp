@@ -325,6 +325,10 @@ bool prefer_dolby_atmos(const SettingsStore &s) {
     return s.get_bool(kPreferDolbyAtmos, true);
 }
 
+bool hide_wrong_duration_sources(const SettingsStore &s) {
+    return s.get_bool(kHideWrongDuration, true);
+}
+
 const std::vector<Language> &subtitle_languages() {
     static const std::vector<Language> v = [] {
         std::vector<Language> out = {{"", "None"}};

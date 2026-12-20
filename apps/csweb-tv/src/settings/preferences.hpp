@@ -44,6 +44,9 @@ inline constexpr const char *kSubtitleSize = "csweb_subtitle_size";  // percent 
 inline constexpr const char *kSubtitleBox = "csweb_subtitle_box";    // dark box instead of an outline
 inline constexpr const char *kPreferDolbyVision = "csweb_prefer_dolby_vision";  // prioritize Dolby Vision streams
 inline constexpr const char *kPreferDolbyAtmos = "csweb_prefer_dolby_atmos";    // prioritize Dolby Atmos streams
+// The CloudStream fork for Fire TV's HideWrongDurationSources: once a source is as long as expected,
+// sources of another length are moved to "Different video" and not played by themselves (on by default).
+inline constexpr const char *kHideWrongDuration = "csweb_hide_wrong_duration_sources";
 inline constexpr const char *kDns = "dns_key";  // DNS over HTTPS (SettingsGeneral), CloudStream's dns_pref_values
 
 // CloudStream's "DNS over HTTPS" choices (arrays dns_pref / dns_pref_values; 3, OpenDNS, is unused).
@@ -113,6 +116,7 @@ const std::vector<int> &quality_choices();  // 2160 … 144, as CloudStream list
 int preferred_max_height(const SettingsStore &s);
 bool prefer_dolby_vision(const SettingsStore &s);
 bool prefer_dolby_atmos(const SettingsStore &s);
+bool hide_wrong_duration_sources(const SettingsStore &s);
 
 // Subtitle languages offered for auto-select: IETF tag and English name. The first entry is "None" ("").
 struct Language {

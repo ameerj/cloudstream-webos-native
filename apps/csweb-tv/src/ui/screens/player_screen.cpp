@@ -242,6 +242,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
 }
 
 PlayerScreen::~PlayerScreen() {
+    probes_.cancel();
     runtime_cancel_.cancel();
     save_position();
     stop_playback();
@@ -264,6 +265,7 @@ bool PlayerScreen::on_back(Ui &ui) {
         hide_up_next(ui);
         return true;
     }
+    probes_.cancel();
     runtime_cancel_.cancel();
     save_position();
     stop_playback();
@@ -347,38 +349,146 @@ void PlayerScreen::look_up_runtime() {
 }
 
 void PlayerScreen::links_changed() {
-    size_t usable = 0;
     bool auto_skip = false;
     const auto prefs = link_preferences(s_);
     for (const auto &l : links_) {
-        if (!player::playable(l)) continue;
-        ++usable;
-        if (player::link_priority(l, prefs) >= player::kAutoSkipPriority) auto_skip = true;
+        if (player::playable(l) && player::link_priority(l, prefs) >= player::kAutoSkipPriority) auto_skip = true;
     }
-    loading_text_->set_text(links_.empty() ? "Finding links…" : "Finding links… " + std::to_string(links_.size()) + " found");
-    if (usable > 0 && !started_) {
-        const bool was_hidden = !skip_->visible();
-        skip_->set_text("Skip loading (" + std::to_string(usable) + ")");
-        skip_->set_visible(true);
-        if (was_hidden) {
-            if (Ui *u = this->ui()) u->focus(skip_);
-        }
+    if (!started_ && start_wait_until_ms_ == 0) {
+        loading_text_->set_text(links_.empty() ? "Finding links…" : "Finding links… " + std::to_string(links_.size()) + " found");
     }
+    schedule_probes();
+    update_skip();
+    sources_dirty_ = true;
     if (!started_ && auto_skip) {
         if (Ui *u = this->ui()) start_best(*u);
     }
 }
 
+void PlayerScreen::update_skip() {
+    // The links Skip loading may start: not failed, not of another length (GeneratorPlayer counts usableLinks).
+    const size_t usable = link_choice().usable().size();
+    if (usable == 0 || started_) return;
+    const bool was_hidden = !skip_->visible();
+    skip_->set_text("Skip loading (" + std::to_string(usable) + ")");
+    skip_->set_visible(true);
+    if (was_hidden) {
+        if (Ui *u = this->ui()) u->focus(skip_);
+    }
+}
+
+player::LinkChoice PlayerScreen::link_choice() const {
+    std::vector<player::LinkState> states(links_.size());
+    for (size_t i = 0; i < links_.size(); i++) {
+        const player::LinkProbe &p = probes_.at(i);
+        states[i].usable = player::playable(links_[i]) && !errored_.count(i);
+        states[i].duration_ms = p.duration_ms;
+        states[i].pending = player::probeable(links_[i]) && !p.finished();
+    }
+    player::ChoiceOptions o;
+    o.hide_wrong = settings::hide_wrong_duration_sources(*s_.settings);
+    o.check_durations = o.hide_wrong;
+    o.expected_ms = expected_ms_;
+    return player::LinkChoice(std::move(states), player::sort_links(links_, link_preferences(s_)), o);
+}
+
 void PlayerScreen::start_best(Ui &ui) {
-    if (started_) return;
+    if (started_ || start_wait_until_ms_ > 0) return;
+    const player::LinkChoice choice = link_choice();
+    // GeneratorPlayer.awaitTopLinkDurations: a few seconds for the lengths of better ranked links,
+    // so one is not passed over (or picked) blindly.
+    const auto waiting = choice.worth_waiting_for();
+    if (!waiting.empty()) {
+        start_wait_until_ms_ = ui.now_ms() + player::kStartWaitMs;
+        WNK_LOGI(kCat, "start: waiting up to %.0f s for the lengths of %zu links", player::kStartWaitMs / 1000, waiting.size());
+        loading_text_->set_text("Checking which sources play the right video…");
+        return;
+    }
+    pick_start(ui, choice);
+}
+
+void PlayerScreen::pick_start(Ui &ui, const player::LinkChoice &choice) {
+    start_wait_until_ms_ = 0;
+    const auto pick = choice.start();
+    if (!pick) {
+        if (!loading_) no_links(links_.empty() ? "No links found" : "No playable links found");
+        else loading_text_->set_text("Finding links… " + std::to_string(links_.size()) + " found");
+        return;
+    }
+    start_pick(ui, choice, *pick);
+}
+
+void PlayerScreen::start_pick(Ui &ui, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) {
+    start_wait_until_ms_ = 0;
+    started_ = true;
+    auto_picked_ = true;
+    wrong_switches_ = 0;
+    log_pick("start", choice, pick);
+    play_link(ui, pick.index);
+}
+
+void PlayerScreen::log_pick(const char *what, const player::LinkChoice &choice, const player::LinkChoice::Pick &pick) const {
+    auto length = [this](size_t i) {
+        const std::string d = player::duration_label(probes_.at(i).duration_ms);
+        return d.empty() ? std::string("unknown") : d;
+    };
+    std::string passed;
+    bool before_pick = true;
     for (size_t i : player::sort_links(links_, link_preferences(s_))) {
-        if (player::playable(links_[i]) && !errored_.count(i)) {
-            started_ = true;
-            play_link(ui, i);
-            return;
+        if (i == pick.index) before_pick = false;
+        if (i == pick.index || !player::playable(links_[i]) || (i == current_ && std::string(what) == "next")) continue;
+        if (!before_pick) continue;
+        std::string why = errored_.count(i) ? "failed"
+                          : choice.differs(i) ? "different video, " + length(i)
+                                              : "length " + length(i);
+        passed += (passed.empty() ? "" : ", ") + std::to_string(i) + " " + links_[i].name + " (" + why + ")";
+    }
+    const std::string ref = choice.reference_ms() > 0 ? player::duration_label(choice.reference_ms()) : "none";
+    WNK_LOGI(kCat, "%s: link %zu %s (%s; length %s, reference %s)%s%s", what, pick.index, links_[pick.index].name.c_str(),
+             player::why_text(pick.why), length(pick.index).c_str(), ref.c_str(), passed.empty() ? "" : "; passed over: ",
+             passed.c_str());
+}
+
+void PlayerScreen::check_sources(Ui &ui) {
+    if (!sources_dirty_) return;
+    sources_dirty_ = false;
+    const player::LinkChoice choice = link_choice();
+    if (choice.reference_ms() != logged_reference_ms_) {
+        logged_reference_ms_ = choice.reference_ms();
+        if (logged_reference_ms_ > 0) {
+            const std::string expected = expected_ms_ > 0 ? player::duration_label(expected_ms_) : std::string("unknown");
+            WNK_LOGI(kCat, "sources: lengths are compared with %s (%s; expected %s)", player::duration_label(logged_reference_ms_).c_str(),
+                     logged_reference_ms_ == expected_ms_ ? "the expected runtime" : "what most sources agree on",
+                     expected.c_str());
         }
     }
-    if (!loading_) no_links(links_.empty() ? "No links found" : "No playable links found");
+    const std::vector<size_t> hidden_now = choice.hidden();
+    const std::set<size_t> hidden(hidden_now.begin(), hidden_now.end());
+    for (size_t i : hidden) {
+        if (logged_hidden_.count(i)) continue;
+        WNK_LOGI(kCat, "sources: hiding link %zu %s: %s long, not %s (Different video)", i, links_[i].name.c_str(),
+                 player::duration_label(probes_.at(i).duration_ms).c_str(), player::duration_label(choice.reference_ms()).c_str());
+    }
+    for (size_t i : logged_hidden_) {
+        if (!hidden.count(i)) WNK_LOGI(kCat, "sources: link %zu %s shown again", i, links_[i].name.c_str());
+    }
+    logged_hidden_ = hidden;
+    update_skip();
+
+    // GeneratorPlayer.switchAwayFromWrongDuration: only a link the player picked, at most twice.
+    if (!auto_picked_ || !started_ || up_next_ || current_ >= links_.size() || wrong_switches_ >= player::kMaxWrongDurationSwitches) return;
+    const auto replacement = choice.replacement_for(current_);
+    if (!replacement) return;
+    wrong_switches_++;
+    const std::string name = links_[current_].name.empty() ? links_[current_].source : links_[current_].name;
+    const std::string length = player::duration_label(probes_.at(current_).duration_ms);
+    const std::string ref = player::duration_label(choice.reference_ms());
+    WNK_LOGI(kCat, "switch: link %zu %s is %s long, not %s: switching to link %zu %s", current_, name.c_str(), length.c_str(),
+             ref.c_str(), *replacement, links_[*replacement].name.c_str());
+    ui.toast(name + " is " + length + " long, expected " + ref + ". Switched source.", 4000);
+    // Not the same video: from where the episode resumed, not where the wrong one was.
+    resumed_ = false;
+    play_link(ui, *replacement);
 }
 
 void PlayerScreen::no_links(const std::string &why, bool link_hints) {
@@ -397,6 +507,7 @@ void PlayerScreen::no_links(const std::string &why, bool link_hints) {
 void PlayerScreen::stop_playback() {
     torrent_cancel_.cancel();
     proxy_cancel_.cancel();
+    ended_pending_ = next_pending_ = retry_pending_ = false;
     if (controller_) {
         controller_->stop();
         controller_.reset();
@@ -409,12 +520,14 @@ void PlayerScreen::stop_playback() {
 
 void PlayerScreen::play_link(Ui &ui, size_t index) {
     stop_playback();
+    sources_dirty_ = true;
     if (index != proxy_retry_index_) {
         proxy_retry_index_ = index;
         proxy_retries_ = 0;
     }
     if (index != current_) quality_ = {};  // a track override belongs to one stream
     current_ = index;
+    skip_->set_visible(false);
     playback_start_ms_ = 0;
     populate_quality_badges(links_[index], nullptr);
     if (player::is_torrent(links_[index])) {
@@ -547,9 +660,18 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
                  error.c_str());
         if (to == PlayState::Ready) {
             if (playback_start_ms_ == 0 && this->ui()) playback_start_ms_ = this->ui()->now_ms();
-            if (current_ < links_.size()) populate_quality_badges(links_[current_], &snap);
             video_aspect_ = snap.format.video ? display_aspect_ratio(*snap.format.video) : 0;
             place_video();
+            if (current_ < links_.size()) {
+                populate_quality_badges(links_[current_], &snap);
+                // The player knows the real length: it stands in for a probe that could not tell.
+                const TrackInfo *video = snap.info.best(TrackType::Video);
+                const int w = snap.format.video ? snap.format.video->width : video ? video->width : 0;
+                const int h = snap.format.video ? snap.format.video->height : video ? video->height : 0;
+                const int64_t d = snap.info.duration_us != kNoTime && snap.info.duration_us > 0 ? snap.info.duration_us / 1000 : 0;
+                probes_.learn(current_, d, w, h);
+                sources_dirty_ = true;
+            }
             variants_ = snap.info.video_variants;
             if (reopen_at_us_ != kNoTime) {
                 // Opened again for another quality: continue there (a live stream rejoins its edge).
@@ -559,7 +681,8 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
             // GeneratorPlayer.getPos: continue where the viewer stopped (not past 95 %).
             if (!resumed_) {
                 resumed_ = true;
-                const int64_t start = s_.library->get().start_position_ms(target_.provider, target_.data);
+                if (episode_start_ms_ < 0) episode_start_ms_ = s_.library->get().start_position_ms(target_.provider, target_.data);
+                const int64_t start = episode_start_ms_;
                 if (start > 0) {
                     WNK_LOGI(kCat, "player: resuming at %lld s", static_cast<long long>(start / 1000));
                     controller_->seek(start * 1000);
@@ -607,6 +730,57 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     show_controls();
 }
 
+std::shared_ptr<wnk::net::HttpTransport> PlayerScreen::link_transport(const std::string &proxy) const {
+    std::shared_ptr<wnk::net::HttpTransport> http = s_.player_http ? s_.player_http : s_.ctx->http();
+    if (!proxy.empty() && http) http = std::make_shared<net::ProxiedTransport>(http, proxy);
+    return http;
+}
+
+void PlayerScreen::schedule_probes() {
+    if (!s_.prober) return;
+    const double now = ui() ? ui()->now_ms() : 0;
+    // A link whose provider goes through a free proxy waits until the player has found one.
+    auto proxy_for = [this](const runtime::Link &link, bool *ready) {
+        const settings::ProxyRule rule = proxy_rule(link);
+        *ready = true;
+        if (rule.type == settings::ProxyRule::Type::Personal) return rule.url;
+        if (rule.type != settings::ProxyRule::Type::Free || !s_.proxy) return std::string();
+        const std::string proxy = s_.proxy->current(rule.country);
+        *ready = !proxy.empty();
+        return proxy;
+    };
+    probes_.schedule(
+        player::sort_links(links_, link_preferences(s_)), links_.size(),
+        [this, proxy_for](size_t i) {
+            if (i == current_ && controller_) return false;  // the player itself will report this one
+            bool ready = false;
+            proxy_for(links_[i], &ready);
+            return ready || !player::probeable(links_[i]);
+        },
+        [this, proxy_for](size_t i, const wnk::async::CancellationToken &token) -> std::string {
+            const runtime::Link &link = links_[i];
+            if (!player::probeable(link)) return player::is_torrent(link) ? "a torrent" : "cannot play";
+            bool ready = false;
+            const std::string proxy = proxy_for(link, &ready);
+            player::ProbeJob job{link, link_transport(proxy), s_.device, settings::preferred_max_height(*s_.settings)};
+            if (!job.http) return "no network";
+            const bool started = s_.prober->probe(std::move(job), token, life_.weak(), [this, i](player::LinkProbe p) {
+                probe_done(i, std::move(p));
+            });
+            return started ? std::string() : std::string("the prober has stopped");
+        },
+        now);
+}
+
+void PlayerScreen::probe_done(size_t index, player::LinkProbe probe) {
+    if (index >= links_.size()) return;
+    WNK_LOGI(kCat, "probe: link %zu %s (%s): %s", index, links_[index].name.c_str(), host_of(links_[index].url).c_str(),
+             player::probe_log_text(probe).c_str());
+    probes_.finish(index, std::move(probe));
+    sources_dirty_ = true;
+    schedule_probes();
+}
+
 void PlayerScreen::poll_torrent(Ui &ui) {
     // Every 2 s while the bar is up (CloudStream shows the torrent's state on its player too).
     if (torrent_hash_.empty() || !s_.torrent || torrent_polling_ || !bar_->visible()) return;
@@ -623,14 +797,12 @@ void PlayerScreen::poll_torrent(Ui &ui) {
 }
 
 void PlayerScreen::next_mirror(Ui &ui) {
-    // GeneratorPlayer.getNextLink: the next link after the current one in sorted order.
-    const auto order = player::sort_links(links_, link_preferences(s_));
-    auto it = std::find(order.begin(), order.end(), current_);
-    for (++it; it < order.end(); ++it) {
-        if (player::playable(links_[*it]) && !errored_.count(*it)) {
-            play_link(ui, *it);
-            return;
-        }
+    // GeneratorPlayer.getNextLink: of the links after the current one in sorted order, one that fits.
+    const player::LinkChoice choice = link_choice();
+    if (const auto next = choice.next_after(current_)) {
+        log_pick("next", choice, *next);
+        play_link(ui, next->index);
+        return;
     }
     no_links("No more links to try");
 }
@@ -761,6 +933,13 @@ bool PlayerScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
 
 void PlayerScreen::update(Ui &ui, float dt) {
     Screen::update(ui, dt);
+    if (const auto expired = probes_.expire(ui.now_ms()); !expired.empty()) {
+        for (size_t i : expired) {
+            WNK_LOGI(kCat, "probe: link %zu %s: %s", i, links_[i].name.c_str(), player::probe_log_text(probes_.at(i)).c_str());
+        }
+        sources_dirty_ = true;
+        schedule_probes();
+    }
     if (held_pending_) {
         held_pending_ = false;
         next_pending_ = false;
@@ -785,6 +964,11 @@ void PlayerScreen::update(Ui &ui, float dt) {
             show_up_next(ui);
         }
     }
+    if (start_wait_until_ms_ > 0 && !started_) {
+        const player::LinkChoice choice = link_choice();
+        if (ui.now_ms() >= start_wait_until_ms_ || choice.worth_waiting_for().empty()) pick_start(ui, choice);
+    }
+    check_sources(ui);
     if (!controller_) return;
     const PlaybackSnapshot s = controller_->snapshot();
     position_us_ = s.position_us;
@@ -896,6 +1080,7 @@ void PlayerScreen::open_sources(Ui &ui) {
             if (player::playable(links_[i])) {
                 errored_.erase(i);
                 started_ = true;
+                auto_picked_ = false;
                 play_link(u, i);
             }
         })));
