@@ -247,6 +247,8 @@ void HomeScreen::open_resume(Ui &ui, size_t i) {
 }
 
 void HomeScreen::on_show(Ui &ui) {
+    const auto left = s_.router->take_tab_over_home();
+    const bool in_menu = ui.focused() == nullptr || ui.has_focus_within(menu_);
     MenuScreen::on_show(ui);
     if (used_ && keep_resume_) {
         // Back from somewhere else: from now on the hero is the source's.
@@ -258,7 +260,10 @@ void HomeScreen::on_show(Ui &ui) {
     refresh(ui);
     covered_ = false;
     if (first) focus_start(ui);
-    else restore_card(ui);
+    else if (!restore_card(ui) && in_menu && left != app::Router::Tab::Home) {
+        menu_->focus_tab(ui, left);
+        ui.snap_focus_ring();
+    }
 }
 
 void HomeScreen::on_hide(Ui &ui) {

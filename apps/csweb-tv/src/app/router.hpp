@@ -52,6 +52,9 @@ class Router {
     // False when that tab is already on screen: it stays as it is.
     bool open_tab(wnk::ui::Ui &ui, Tab tab);
     void open_search(wnk::ui::Ui &ui, const std::string &query);
+    // The tab screen opened over Home since Home last asked (Home when none): Home, shown again,
+    // focuses that tab in its bar, where the viewer came from.
+    Tab take_tab_over_home();
     // `resume`: play the show's resume episode once the details have loaded (Continue watching).
     void open_details(wnk::ui::Ui &ui, const std::string &provider, const runtime::SearchResult &item, bool resume = false);
     // The player, which loads the target's links itself (GeneratorPlayer).
@@ -75,6 +78,7 @@ class Router {
     void drop_to_root(wnk::ui::Ui &ui);
     Services &s_;
     wnk::ui::Navigator &nav_;
+    Tab tab_over_home_ = Tab::Home;
 };
 
 }  // namespace csweb::app

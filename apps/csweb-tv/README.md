@@ -64,6 +64,10 @@ the comment at the top of each screen names the classes. Known differences:
 - Home keeps the 1.1.0 side menu, cached page and source picker. Up moves through rows to the hero
   and the source button. Left at the start of a row returns to the side menu. Down from Clear history
   goes to the Continue watching card below it.
+- Back to Home focuses the card that was opened, as the user's Fire TV fork does (FocusRestorer): when
+  Continue watching was rebuilt meanwhile (an episode played from it), the same show, which may have
+  moved to the front, else the same place in its row. Returning to the side menu restores the tab
+  that opened the page.
 - Links are ordered with CloudStream's default quality profile; per-profile priorities, hidden
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available).
