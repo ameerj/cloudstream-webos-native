@@ -256,7 +256,14 @@ void HomeScreen::on_show(Ui &ui) {
     const bool first = !shown_;
     shown_ = true;
     refresh(ui);
+    covered_ = false;
     if (first) focus_start(ui);
+    else restore_card(ui);
+}
+
+void HomeScreen::on_hide(Ui &ui) {
+    MenuScreen::on_hide(ui);
+    covered_ = true;
 }
 
 std::vector<CollectionView *> HomeScreen::rails() const {
@@ -268,6 +275,42 @@ std::vector<CollectionView *> HomeScreen::rails() const {
     add(because_rail_);
     for (const auto &row : rows_) add(row->rail);
     return out;
+}
+
+void HomeScreen::on_descendant_focused(Ui &ui, View *child, View *focused) {
+    MenuScreen::on_descendant_focused(ui, child, focused);
+    if (covered_) return;  // the Navigator restores a default before on_show if the card was rebuilt
+    back_to_ = {};
+    auto *rail = dynamic_cast<CollectionView *>(focused->parent());
+    if (rail == nullptr) return;
+    back_to_.rail = rail->id();
+    back_to_.index = rail->focused_index();
+    if (rail == resume_rail_ && back_to_.index < resume_.size()) {
+        const auto &show = resume_[back_to_.index].show;
+        back_to_.show = library::Library::show_key(show.provider, show.url);
+    }
+}
+
+bool HomeScreen::restore_card(Ui &ui) {
+    if (!back_to_.rail) return false;
+    for (auto *rail : rails()) {
+        if (rail->id() != back_to_.rail) continue;
+        size_t index = std::min(back_to_.index, rail->count() - 1);
+        if (rail == resume_rail_ && !back_to_.show.empty()) {
+            for (size_t i = 0; i < resume_.size(); i++) {
+                const auto &show = resume_[i].show;
+                if (library::Library::show_key(show.provider, show.url) == back_to_.show) {
+                    index = i;
+                    break;
+                }
+            }
+        }
+        if (!rail->focus_index(ui, index)) return false;
+        ui.snap_focus_ring();
+        return true;
+    }
+    back_to_ = {};
+    return false;
 }
 
 void HomeScreen::focus_source(Ui &ui) {
