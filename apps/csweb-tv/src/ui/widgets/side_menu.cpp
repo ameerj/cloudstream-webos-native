@@ -143,6 +143,26 @@ void SideMenu::step_aside() {
     for (View *v : entries_) v->set_focusable(false);
 }
 
+void SideMenu::focus_tab(Ui &ui, Item tab) {
+    // Back from a tab is not an arrow entering the menu: keep that tab, not Home.
+    if (aside_) {
+        aside_ = false;
+        for (View *v : entries_) v->set_focusable(true);
+    }
+    inside_ = ui.focus(entries_[static_cast<size_t>(tab)]);
+}
+
+bool SideMenu::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
+    using wnk::input::Action;
+    if (e.phase == wnk::input::Phase::Release) return false;
+    if (e.action == Action::Right && on_leave) {
+        on_leave(ui);
+        return true;
+    }
+    return e.action == Action::Left || (e.action == Action::Up && ui.is_focused(entries_.front())) ||
+           (e.action == Action::Down && ui.is_focused(entries_.back()));
+}
+
 void SideMenu::update(Ui &ui, float dt) {
     View::update(ui, dt);
     if (aside_) {
@@ -184,10 +204,7 @@ void MenuScreen::return_to_page(Ui &ui) {
     while (!todo.empty()) {
         View *v = todo.back();
         todo.pop_back();
-        if (v == last_ && v->focusable()) {
-            ui.focus(v);
-            return;
-        }
+        if (v == last_ && v->focusable() && ui.focus(v)) return;
         for (const auto &c : v->children()) todo.push_back(c.get());
     }
     focus_page(ui);

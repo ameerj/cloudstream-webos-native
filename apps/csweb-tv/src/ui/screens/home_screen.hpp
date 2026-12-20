@@ -76,6 +76,7 @@ class HomeScreen : public MenuScreen {
     bool show_kept_page();
     void show_kept_hero();
     void focus_start(wnk::ui::Ui &ui);  // Resume, or whatever the hero offers
+    std::vector<wnk::ui::CollectionView *> rails() const;
     void finish_page();  // the source has answered everything: kept rows it did not send go
     void keep_page();
     // The source whose rows are shown: chosen but not loaded yet, or provider_.

@@ -58,11 +58,12 @@ apps/csweb-tv/
 Each screen follows the CloudStream source it corresponds to (external/cloudstream, commit eb962b4);
 the comment at the top of each screen names the classes. Known differences:
 
-- Navigation: Home, Search, Library, Settings (CloudStream's destinations), not the mockups'
+- Navigation: Home, Search, Library, Extensions, Settings (CloudStream's destinations), not the mockups'
   Movies/Series/Anime/Live tabs. No Downloads: a Developer Mode TV can write only to RAM (tmpfs)
   and to DB8, neither of which can hold video.
-- Home's source picker lists every provider with a home page; CloudStream also filters by the
-  media-type chips and puts pinned providers first.
+- Home keeps the 1.1.0 side menu, cached page and source picker. Up moves through rows to the hero
+  and the source button. Left at the start of a row returns to the side menu. Down from Clear history
+  goes to the Continue watching card below it.
 - Links are ordered with CloudStream's default quality profile; per-profile priorities, hidden
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available).

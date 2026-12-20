@@ -76,6 +76,26 @@ Label &row_title(View &to, const std::string &text) {
     l.set_bold(true).set_font_size(theme::kHeadline).set_padding({kRowLead, 0, 0, 0});
     return l;
 }
+
+// From a button, enter the row under the button, not at a remembered card far along it.
+void focus_below(Ui &ui, CollectionView &rail, const View &from) {
+    const auto shown = rail.screen_rect();
+    const float x = from.screen_rect().cx();
+    size_t best = rail.focused_index();
+    float distance = -1;
+    for (size_t i = 0; i < rail.count(); i++) {
+        const auto *card = rail.cell(i);
+        if (card == nullptr) continue;
+        const auto r = card->screen_rect();
+        if (r.right() <= shown.x || r.x >= shown.right()) continue;
+        const float d = std::max({0.0f, r.x - x, x - r.right()});
+        if (distance < 0 || d < distance) {
+            best = i;
+            distance = d;
+        }
+    }
+    rail.focus_index(ui, best);
+}
 }  // namespace
 
 HomeScreen::HomeScreen(app::Services &s) : MenuScreen("Home"), s_(s) {
@@ -237,6 +257,17 @@ void HomeScreen::on_show(Ui &ui) {
     shown_ = true;
     refresh(ui);
     if (first) focus_start(ui);
+}
+
+std::vector<CollectionView *> HomeScreen::rails() const {
+    std::vector<CollectionView *> out;
+    auto add = [&out](CollectionView *r) {
+        if (r->visible() && r->count() > 0) out.push_back(r);
+    };
+    add(resume_rail_);
+    add(because_rail_);
+    for (const auto &row : rows_) add(row->rail);
+    return out;
 }
 
 void HomeScreen::focus_source(Ui &ui) {
@@ -610,30 +641,45 @@ std::pair<View *, View *> HomeScreen::hero_buttons() const {
 bool HomeScreen::on_action(Ui &ui, const wnk::input::ActionEvent &e) {
     using wnk::input::Action;
     used_ = true;
+    const bool left = e.action == Action::Left, right = e.action == Action::Right;
+    const bool up = e.action == Action::Up, down = e.action == Action::Down;
+    if (e.phase == wnk::input::Phase::Release || !(left || right || up || down) || ui.has_focus_within(menu_))
+        return MenuScreen::on_action(ui, e);
+
     const auto [first, last] = hero_buttons();
-    if (e.phase != wnk::input::Phase::Release && first != nullptr) {
-        // The source button stands in the far corner: from the hero's buttons Up, or Right past the last.
-        const bool at_last = ui.is_focused(last), at_hero = at_last || ui.is_focused(first);
-        if ((e.action == Action::Up && at_hero) || (e.action == Action::Right && at_last)) {
-            focus_source(ui);
-            return true;
-        }
-        // Down to the titles, not to "Clear history", which is nearer (Up from the row reaches it).
-        if (e.action == Action::Down && resume_rail_->visible() && at_hero) return ui.focus_within(resume_rail_);
-        const bool at_top = scroll_->scroll_offset().y < 1;
-        if (at_top && ui.is_focused(provider_button_) && (e.action == Action::Down || e.action == Action::Left)) {
-            ui.focus(last);
-            return true;
-        }
-        // It is in sight from every row: an arrow among the rows must not end on it. Back in update().
-        if (!ui.is_focused(provider_button_)) provider_button_->set_focusable(false);
+    const auto rows = rails();
+    if (ui.is_focused(provider_button_)) {
+        if ((left || down) && last != nullptr) ui.focus(last);
+        else if (left) menu_->focus_tab(ui, SideMenu::Item::Home);
+        else if (down && !rows.empty()) ui.focus_within(rows.front());
+        return true;
+    }
+    const bool hero = first != nullptr && (ui.is_focused(first) || ui.is_focused(last));
+    if (hero || ui.has_focus_within(resume_title_)) {
+        if (up && !hero) focus_start(ui);
+        else if (up || (right && hero && ui.is_focused(last))) focus_source(ui);
+        else if (right && hero) ui.focus(last);
+        else if (left && hero && !ui.is_focused(first)) ui.focus(first);
+        else if (left) menu_->focus_tab(ui, SideMenu::Item::Home);
+        else if (down && !rows.empty()) focus_below(ui, *rows.front(), *ui.focused());
+        return true;
+    }
+    // CollectionView already handled movement within a row. At its ends don't let geometry
+    // jump to another row or the fixed source button, even during a scroll.
+    for (size_t i = 0; i < rows.size(); i++) {
+        if (!ui.has_focus_within(rows[i])) continue;
+        if (left) menu_->focus_tab(ui, SideMenu::Item::Home);
+        else if (up && i > 0) rows[i - 1]->focus_index(ui, rows[i - 1]->focused_index());
+        else if (up && rows[i] == resume_rail_) ui.focus_within(resume_title_);
+        else if (up) focus_start(ui);
+        else if (down && i + 1 < rows.size()) rows[i + 1]->focus_index(ui, rows[i + 1]->focused_index());
+        return true;
     }
     return MenuScreen::on_action(ui, e);
 }
 
 void HomeScreen::update(Ui &ui, float dt) {
     MenuScreen::update(ui, dt);
-    provider_button_->set_focusable(true);
     if (art_wait_ > 0 && (art_wait_ -= dt) <= 0) art_->set_art(art_own_, art_poster_);
     // Nothing behind it over the artwork; a dark shape once rows pass under it.
     wnk::render::Color back = theme::kGlass;
