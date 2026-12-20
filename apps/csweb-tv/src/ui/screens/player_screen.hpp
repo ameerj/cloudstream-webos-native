@@ -98,6 +98,8 @@ class PlayerScreen : public wnk::ui::Screen {
     // Link lengths (player/link_probe): the best links not probed yet start probing, a few at a time.
     void schedule_probes();
     void probe_done(size_t index, player::LinkProbe probe);
+    // Sources probes left open: only the one the player would start with is kept (to take it over).
+    void keep_probe_openings();
     // How long this episode or movie should be: the plugin's runtime, else TMDB's (player/expected_runtime).
     void look_up_runtime();
     void poll_torrent(wnk::ui::Ui &ui);  // the torrent's seeds, peers and speed on the control bar

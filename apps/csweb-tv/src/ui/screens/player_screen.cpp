@@ -243,6 +243,7 @@ PlayerScreen::PlayerScreen(app::Services &s, app::PlayTarget target)
 
 PlayerScreen::~PlayerScreen() {
     probes_.cancel();
+    if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
     runtime_cancel_.cancel();
     save_position();
     stop_playback();
@@ -266,6 +267,7 @@ bool PlayerScreen::on_back(Ui &ui) {
         return true;
     }
     probes_.cancel();
+    if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
     runtime_cancel_.cancel();
     save_position();
     stop_playback();
@@ -717,17 +719,25 @@ void PlayerScreen::open_link(Ui &ui, const runtime::Link &link, const std::strin
     bar_->set_visible(true);
     source_ = link_source(link);
     ui.set_clear_color(wnk::render::kTransparent);
-    std::shared_ptr<wnk::net::HttpTransport> http = s_.player_http ? s_.player_http : s_.ctx->http();
     if (!proxy.empty()) {
         WNK_LOGI(kCat, "link %zu through %s proxy %s", current_, country.empty() ? "a personal" : country.c_str(),
                  net::proxy_label(proxy).c_str());
-        http = std::make_shared<net::ProxiedTransport>(http, proxy);
     }
-    controller_ = std::make_unique<PlaybackController>(player::make_source(link, http, s_.device,
-                                                                           settings::preferred_max_height(*s_.settings),
-                                                                           quality_, settings::prefer_dolby_vision(*s_.settings)),
-                                                       player::make_backend(s_.device),
+    // The link's probe opened it already, or is opening it: that open is the player's (probed_source).
+    std::shared_ptr<player::ProbeOpening> opening;
+    if (!quality_.pinned() && link.audio_tracks.empty()) opening = probes_.take_opening(current_, proxy);
+    if (s_.prober) s_.prober->discard(probes_.drop_openings(links_.size()));
+    std::unique_ptr<MediaSource> source;
+    if (opening) {
+        WNK_LOGI(kCat, "link %zu: %s", current_, opening->finished() ? "opened by its probe already" : "taking over its probe's open");
+        source = std::make_unique<player::ProbedSource>(std::move(opening));
+    } else {
+        source = player::make_source(link, link_transport(proxy), s_.device, settings::preferred_max_height(*s_.settings),
+                                     quality_, settings::prefer_dolby_vision(*s_.settings));
+    }
+    controller_ = std::make_unique<PlaybackController>(std::move(source), player::make_backend(s_.device),
                                                        s_.ctx->dispatcher(), PlaybackOptions{});
+    if (!country.empty()) schedule_probes();  // a free proxy is now available for the other links
     controller_->set_state_callback(core::guarded(life_.weak(), [this](PlayState from, PlayState to, const PlaybackSnapshot &snap) {
         const std::string error = core::redact_queries(snap.error);
         WNK_LOGI(kCat, "player %s -> %s%s%s", play_state_name(from), play_state_name(to), error.empty() ? "" : ": ",
@@ -836,8 +846,15 @@ void PlayerScreen::schedule_probes() {
             if (!player::probeable(link)) return player::is_torrent(link) ? "a torrent" : "cannot play";
             bool ready = false;
             const std::string proxy = proxy_for(link, &ready);
-            player::ProbeJob job{link, link_transport(proxy), s_.device, settings::preferred_max_height(*s_.settings)};
+            player::ProbeJob job{link, link_transport(proxy), s_.device, settings::preferred_max_height(*s_.settings), {}};
             if (!job.http) return "no network";
+            // The source is left open for the player to take over if it plays this link (probed_source).
+            runtime::Link video = link;
+            video.audio_tracks.clear();
+            job.opening = std::make_shared<player::ProbeOpening>(
+                std::shared_ptr<MediaSource>(player::make_source(video, job.http, job.device, job.max_height,
+                                                                {}, settings::prefer_dolby_vision(*s_.settings))), link.url, proxy);
+            probes_.hold_opening(i, job.opening);
             const bool started = s_.prober->probe(std::move(job), token, life_.weak(), [this, i](player::LinkProbe p) {
                 probe_done(i, std::move(p));
             });
@@ -851,8 +868,18 @@ void PlayerScreen::probe_done(size_t index, player::LinkProbe probe) {
     WNK_LOGI(kCat, "probe: link %zu %s (%s): %s", index, links_[index].name.c_str(), host_of(links_[index].url).c_str(),
              player::probe_log_text(probe).c_str());
     probes_.finish(index, std::move(probe));
+    keep_probe_openings();
     sources_dirty_ = true;
     schedule_probes();
+}
+
+void PlayerScreen::keep_probe_openings() {
+    // Only the source the player would start with stays open (it reads ahead); once playing, none.
+    size_t keep = links_.size();
+    if (!started_) {
+        if (const auto pick = link_choice().start()) keep = pick->index;
+    }
+    if (s_.prober) s_.prober->discard(probes_.drop_openings(keep));
 }
 
 void PlayerScreen::poll_torrent(Ui &ui) {

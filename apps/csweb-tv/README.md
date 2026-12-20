@@ -76,7 +76,16 @@ the comment at the top of each screen names the classes. Known differences:
   plays another video, is -10, so it ranks last and is a "last resort": never picked by the player
   itself (first pick, Skip loading, next link, auto start) while another usable link is left
   ("last resort, not picked:" in the "start:" line).
-- Link probes measure duration and resolution before playback, using the same headers and proxy as the player.
+- Each link's length and picture size are read as links arrive, as the user's CloudStream fork for
+  Fire TV does (LinkDurationProber): the link is opened the way the player would (same transport,
+  headers, referer and proxy), which for HLS/DASH reads only the playlists and for a file its header,
+  three at a time, best links first. A probe not done in 20 s counts as "timed out" (length unknown)
+  but goes on for up to 25 s more, so a late length still shows. The Sources tab shows them on every
+  link (a picture size and a length chip); events.log has a "probe:" line per link. The probe leaves
+  the source open (only the one the player would start with is kept open, reading ahead; none once
+  playing), and the player takes it over when it plays that link, also while the probe is still
+  opening it ("link N: opened by its probe already" / "taking over its probe's open"), instead of
+  opening the link a second time (a slow server took as long again: 19 s, then 14.5 s more).
 - The length an episode or movie should be is the plugin's runtime (Episode.runTime, a movie's
   duration), else TMDB's, as in the fork (ExpectedRuntimeLookup): by the TMDB or IMDb id found in
   the link data (CineStream's is JSON with both; the runtime passes it unchanged), else by a TMDB
