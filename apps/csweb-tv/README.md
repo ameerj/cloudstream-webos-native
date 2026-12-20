@@ -21,7 +21,8 @@ apps/csweb-tv/
                        signals, guarded callbacks, URL redaction)
     runtime/           the plugin runtime: launching ART, the JSON-lines service protocol, typed results,
                        CloudStream's episode grouping
-    player/            which link plays (CloudStream's priorities), subtitle files, kit media pipeline
+    player/            which link plays (CloudStream's priorities), link lengths (probes), subtitle files,
+                       kit media pipeline
     plugins/           repositories, plugin lists, install/update/remove, persistence of .cs3 files
     library/           bookmarks, watch progress, history
     settings/          user settings (DB8-backed)
@@ -71,6 +72,7 @@ the comment at the top of each screen names the classes. Known differences:
 - Links are ordered with CloudStream's default quality profile; per-profile priorities, hidden
   sources and quality profiles are not built yet. Torrent and magnet links are listed but cannot
   play (CloudStream's torrent server is not available).
+- Link probes measure duration and resolution before playback, using the same headers and proxy as the player.
 - Plugin settings take effect by reloading the plugin when its settings dialog ends.
 - Poster cards (Home rows, Continue watching, Search, Library, More like this) show the title's
   release year in a badge at the top left of the artwork, as the user's Fire TV fork of CloudStream
